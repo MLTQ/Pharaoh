@@ -223,8 +223,15 @@ async def _run_emotions(job_id: str, p: EmotionParams) -> None:
             jobs.update(job_id, status="running", progress=0.0, message="Loading the emotion model")
 
             def work():
-                models.emotion = models.emotion or de.EmotionTagger(models.device)
-                return de.tag_file(models.emotion, input_path, p.turns, progress)
+                low_vram = dp._low_vram_enabled()
+                if low_vram:
+                    models.release("separator", "diarizer", "embedder", "asr", "tagger")
+                try:
+                    models.emotion = models.emotion or de.EmotionTagger(models.device)
+                    return de.tag_file(models.emotion, input_path, p.turns, progress)
+                finally:
+                    if low_vram:
+                        models.release("emotion")
 
             res, vecs = await asyncio.to_thread(work)
             out.parent.mkdir(parents=True, exist_ok=True)

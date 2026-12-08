@@ -196,10 +196,12 @@ class Tagger:
     def tag(self, clips: list[np.ndarray], top: int = 3) -> list[list[dict]]:
         import torch
         out: list[list[dict]] = []
+        use_cuda = str(self.device).startswith("cuda") and torch.cuda.is_available()
+        amp_dtype = torch.bfloat16 if (use_cuda and torch.cuda.is_bf16_supported()) else torch.float16
         for i in range(0, len(clips), 16):
             batch = clips[i:i + 16]
             feats = self.fe(batch, sampling_rate=TAG_SR, return_tensors="pt")
-            with torch.inference_mode():
+            with torch.inference_mode(), torch.autocast(device_type="cuda", dtype=amp_dtype, enabled=use_cuda):
                 logits = self.model(**{k: v.to(self.device) for k, v in feats.items()}).logits
             probs = torch.sigmoid(logits).float().cpu().numpy()
             for row in probs:

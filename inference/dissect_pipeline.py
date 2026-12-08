@@ -28,6 +28,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 import types
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -203,15 +204,34 @@ def chunk_bounds(duration: float, chunk_s: float, chapters: list[dict]) -> list[
     return [(round(a, 3), round(b, 3)) for a, b in out]
 
 
+_RESAMPLERS: dict[tuple[int, int], object] = {}
+_RESAMPLERS_LOCK = threading.Lock()
+
+
+def _get_resampler(sr_in: int, sr_out: int):
+    key = (int(sr_in), int(sr_out))
+    resampler = _RESAMPLERS.get(key)
+    if resampler is not None:
+        return resampler
+    import torchaudio.transforms as AT
+    with _RESAMPLERS_LOCK:
+        resampler = _RESAMPLERS.get(key)
+        if resampler is None:
+            resampler = AT.Resample(key[0], key[1])
+            _RESAMPLERS[key] = resampler
+        return resampler
+
+
 def resample(x: np.ndarray, sr_in: int, sr_out: int) -> np.ndarray:
     """Resample (samples,) or (samples, ch) audio. torchaudio when present, else linear."""
     if sr_in == sr_out:
         return x
     try:
         import torch
-        import torchaudio.functional as AF
-        t = torch.from_numpy(np.ascontiguousarray(x.T if x.ndim == 2 else x[None]))
-        y = AF.resample(t, sr_in, sr_out).numpy()
+        resampler = _get_resampler(sr_in, sr_out)
+        t = torch.from_numpy(np.ascontiguousarray(x.T if x.ndim == 2 else x[None], dtype=np.float32))
+        with torch.inference_mode():
+            y = resampler(t).numpy()
         return y.T if x.ndim == 2 else y[0]
     except Exception:
         n = int(round(len(x) * sr_out / sr_in))
@@ -299,16 +319,45 @@ class Envelope:
 
 
 class StemReader:
-    """Random access into the FLAC stems on disk (for clip export)."""
+    """Random access into the FLAC stems on disk (for clip export).
+
+    Keeps one open SoundFile handle per stem so exporting hundreds of clips
+    and sound excerpts does not re-open multi-GB FLAC headers on every read.
+    """
 
     def __init__(self, out_dir: Path, stem_paths: dict[str, str]) -> None:
         self.paths = {k: out_dir / v for k, v in stem_paths.items()}
+        self._handles: dict[str, sf.SoundFile] = {}
+        self._lock = threading.Lock()
+
+    def _handle(self, stem: str) -> sf.SoundFile:
+        f = self._handles.get(stem)
+        if f is None or f.closed:
+            f = sf.SoundFile(str(self.paths[stem]))
+            self._handles[stem] = f
+        return f
 
     def read(self, stem: str, a: float, b: float) -> np.ndarray:
-        with sf.SoundFile(str(self.paths[stem])) as f:
+        with self._lock:
+            f = self._handle(stem)
             sr = f.samplerate
             f.seek(max(0, int(a * sr)))
             return f.read(max(0, int((b - a) * sr)), dtype="float32", always_2d=True)
+
+    def close(self) -> None:
+        with self._lock:
+            for f in self._handles.values():
+                try:
+                    f.close()
+                except Exception:
+                    pass
+            self._handles.clear()
+
+    def __enter__(self) -> "StemReader":
+        return self
+
+    def __exit__(self, *exc) -> None:
+        self.close()
 
 
 def stream_decode(path: str, sr: int, channels: int):
@@ -413,6 +462,22 @@ def fmt_hms(s: float) -> str:
 
 # ── Model registry ────────────────────────────────────────────────────────────
 
+def _low_vram_enabled() -> bool:
+    """Default on: offload/unload finished stages so peak VRAM stays low on 24 GB GPUs."""
+    return os.environ.get("PHARAOH_DISSECT_LOW_VRAM", "1").strip().lower() not in ("0", "false", "no", "off")
+
+
+def _empty_cuda_cache() -> None:
+    try:
+        import gc
+        import torch
+        gc.collect()
+        if torch.cuda.is_available():
+            torch.cuda.empty_cache()
+    except Exception:
+        pass
+
+
 class Models:
     """Lazily loaded, process-resident models. Freed by `unload()`."""
 
@@ -450,6 +515,7 @@ class Models:
 
     def load_separator(self):
         if self.separator is not None:
+            self.separator = self.separator.to(self.device).eval()
             return self.separator
         import torch
         import yaml
@@ -491,12 +557,16 @@ class Models:
             m.spkcache_update_period = 300
             d._check_streaming_parameters()
             self.diarizer = d
+        else:
+            self.diarizer = self.diarizer.to(self.device).eval()
         return self.diarizer
 
     def load_embedder(self):
         if self.embedder is None:
             from nemo.collections.asr.models import EncDecSpeakerLabelModel
             self.embedder = EncDecSpeakerLabelModel.from_pretrained(EMBEDDER_ID, map_location=self.device).eval()
+        else:
+            self.embedder = self.embedder.to(self.device).eval()
         return self.embedder
 
     def load_asr(self):
@@ -516,22 +586,51 @@ class Models:
             except Exception:
                 log.warning("could not disable the CUDA-graph decoder", exc_info=True)
             self.asr = asr
+        else:
+            self.asr = self.asr.to(self.device).eval()
         return self.asr
 
     def loaded(self) -> list[str]:
-        return [n for n in ("separator", "diarizer", "embedder", "asr", "tagger") if getattr(self, n) is not None]
+        return [
+            n for n in ("separator", "diarizer", "embedder", "asr", "tagger", "emotion")
+            if getattr(self, n) is not None
+        ]
+
+    def offload(self, *names: str) -> None:
+        """Move named stage models to CPU to free GPU VRAM without reloading from disk."""
+        moved = False
+        for name in names:
+            obj = getattr(self, name, None)
+            if obj is None:
+                continue
+            target = getattr(obj, "model", obj)
+            if hasattr(target, "to"):
+                try:
+                    target.to("cpu")
+                    moved = True
+                except Exception:
+                    setattr(self, name, None)
+                    moved = True
+        if moved:
+            _empty_cuda_cache()
+
+    def release(self, *names: str) -> None:
+        """Unload named stage models and reclaim GPU VRAM."""
+        changed = False
+        for name in names:
+            if getattr(self, name, None) is not None:
+                setattr(self, name, None)
+                changed = True
+            if name == "separator" and self.separator_cfg is not None:
+                self.separator_cfg = None
+                changed = True
+        if changed:
+            _empty_cuda_cache()
 
     def unload(self) -> None:
         self.separator = self.separator_cfg = self.diarizer = self.embedder = self.asr = self.tagger = None
         self.emotion = None
-        try:
-            import gc
-            import torch
-            gc.collect()
-            if torch.cuda.is_available():
-                torch.cuda.empty_cache()
-        except Exception:
-            pass
+        _empty_cuda_cache()
 
 
 # ── Stage 1: separation ───────────────────────────────────────────────────────
@@ -664,7 +763,9 @@ def solo_intervals(turns: list[Turn], speaker: str) -> list[tuple[float, float]]
 def _embed(models: Models, audio16: np.ndarray) -> Optional[np.ndarray]:
     if len(audio16) < ML_SR // 2:
         return None
-    emb, _ = models.load_embedder().infer_segment(audio16)
+    import torch
+    with torch.inference_mode():
+        emb, _ = models.load_embedder().infer_segment(audio16)
     v = emb.detach().float().cpu().numpy().reshape(-1)
     return v / (np.linalg.norm(v) + 1e-9)
 
@@ -756,22 +857,44 @@ def transcribe_turns(models: Models, turns: list[Turn], mono16: np.ndarray,
             b = min(t.end, a + max_turn_s)
             jobs.append((t, a, b))
             a = b
+    if not jobs:
+        return
+
+    # Sort jobs by duration before batching so each batch has minimal padding
+    # waste, then apply results back in original job order (preserving both
+    # turn order and sub-chunk order for turns split past max_turn_s).
+    order = sorted(range(len(jobs)), key=lambda idx: jobs[idx][2] - jobs[idx][1])
+    results: list[Optional[tuple[str, list[dict]]]] = [None] * len(jobs)
+
     batch = 16
-    for i in range(0, len(jobs), batch):
-        group = jobs[i:i + batch]
-        audio = [mono16[int(a * ML_SR):int(b * ML_SR)] for _, a, b in group]
+    done = 0
+    for i in range(0, len(order), batch):
+        group_idx = order[i:i + batch]
+        audio = [mono16[int(jobs[idx][1] * ML_SR):int(jobs[idx][2] * ML_SR)] for idx in group_idx]
         hyps = asr.transcribe(audio, batch_size=batch, timestamps=True, verbose=False)
-        for (turn, offset, _), h in zip(group, hyps):
+        for idx, h in zip(group_idx, hyps):
+            _, offset, _ = jobs[idx]
             text = (h.text or "").strip()
-            if text:
-                turn.text = (turn.text + " " + text).strip()
-            for w in (h.timestamp or {}).get("word", []) or []:
-                turn.words.append({
+            words = [
+                {
                     "word": w["word"],
                     "start": round(offset + float(w["start"]), 3),
                     "end": round(offset + float(w["end"]), 3),
-                })
-        progress(min(1.0, (i + len(group)) / max(1, len(jobs))), "Transcribing lines")
+                }
+                for w in (h.timestamp or {}).get("word", []) or []
+            ]
+            results[idx] = (text, words)
+        done += len(group_idx)
+        progress(min(1.0, done / max(1, len(jobs))), "Transcribing lines")
+
+    for (turn, _, _), res in zip(jobs, results):
+        if res is None:
+            continue
+        text, words = res
+        if text:
+            turn.text = (turn.text + " " + text).strip()
+        if words:
+            turn.words.extend(words)
 
 
 # ── Stage 5: reference candidates ─────────────────────────────────────────────
@@ -1002,90 +1125,117 @@ def run(models: Models, input_path: str, out_dir: Path, opts: DissectOptions,
     do_separate = bool(opts.separate and ml_ok and sep_ok)
     if opts.separate and ml_ok and not sep_ok:
         warnings.append(f"Separation skipped: {sep_reason}")
-    stem_paths, mono16, env, duration = stream_stems(
-        models if do_separate else None, input_path, out_dir, container["duration"],
-        do_separate, stage(0.02, 0.35),
-    )
+    low_vram = _low_vram_enabled()
+    try:
+        stem_paths, mono16, env, duration = stream_stems(
+            models if do_separate else None, input_path, out_dir, container["duration"],
+            do_separate, stage(0.02, 0.35),
+        )
+    finally:
+        if low_vram and do_separate:
+            models.release("separator")
     if duration < 1.0:
         raise ValueError("source audio is shorter than one second")
+
     reader = StemReader(out_dir, stem_paths)
-
-    tmp = Path(tempfile.mkdtemp(prefix="pharaoh-dissect-"))
     try:
-        if stub:
-            turns = stub_turns(env)
-            centroids: dict[str, np.ndarray] = {}
-            mapping = {s: s for s in {t.speaker for t in turns}}
-        else:
-            turns = diarize(models, mono16, opts, tmp, stage(0.35, 0.5), chapters)
-            progress(0.51, "Matching voices across the recording")
-            centroids = speaker_centroids(models, turns, mono16)
-            mapping = link_speakers(centroids, opts.link_threshold)
+        tmp = Path(tempfile.mkdtemp(prefix="pharaoh-dissect-"))
+        try:
+            if stub:
+                turns = stub_turns(env)
+                centroids: dict[str, np.ndarray] = {}
+                mapping = {s: s for s in {t.speaker for t in turns}}
+            else:
+                try:
+                    turns = diarize(models, mono16, opts, tmp, stage(0.35, 0.5), chapters)
+                finally:
+                    if low_vram:
+                        models.release("diarizer")
+                progress(0.51, "Matching voices across the recording")
+                centroids = speaker_centroids(models, turns, mono16)
+                if low_vram and opts.transcribe:
+                    # Offload to CPU while ASR runs; pick_candidates moves it back quickly.
+                    models.offload("embedder")
+                mapping = link_speakers(centroids, opts.link_threshold)
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
+        # Re-key turns and centroids onto global speakers.
+        for t in turns:
+            t.speaker = mapping.get(t.speaker, t.speaker)
+        merged: dict[str, list[np.ndarray]] = {}
+        for local, v in centroids.items():
+            merged.setdefault(mapping.get(local, local), []).append(v)
+        global_centroids = {k: (np.mean(v, 0) / (np.linalg.norm(np.mean(v, 0)) + 1e-9)) for k, v in merged.items()}
+        turns.sort(key=lambda t: t.start)
+        mark_overlaps(turns)
+
+        if opts.transcribe and not stub:
+            try:
+                transcribe_turns(models, turns, mono16, stage(0.53, 0.8))
+            finally:
+                if low_vram:
+                    models.release("asr")
+        words = WordIndex(turns)
+
+        # Stable, human-facing speaker ids: most speech first (usually the narrator).
+        talk: dict[str, float] = {}
+        for t in turns:
+            talk[t.speaker] = talk.get(t.speaker, 0.0) + (t.end - t.start)
+        order = sorted(talk, key=lambda s: -talk[s])
+        final_id = {s: f"S{i + 1}" for i, s in enumerate(order)}
+        by_speaker: dict[str, list[Turn]] = {}
+        for t in turns:
+            by_speaker.setdefault(t.speaker, []).append(t)
+
+        speakers = []
+        try:
+            for i, spk in enumerate(order):
+                progress(0.8 + 0.08 * i / max(1, len(order)), "Choosing reference clips")
+                cands = pick_candidates(None if stub else models, turns, spk, env, do_separate, mono16, words,
+                                        global_centroids.get(spk), opts)
+                sid = final_id[spk]
+                for k, c in enumerate(cands, 1):
+                    c["id"] = f"{sid}_c{k}"
+                    c["chapter"] = chapter_of(chapters, c["start"])
+                    c["path"] = f"candidates/{c['id']}.wav"
+                    export_clip(reader, "dialogue", c["start"], c["end"], out_dir / c["path"])
+                own = by_speaker[spk]
+                sample = next((t.text for t in sorted(own, key=lambda t: t.start - t.end) if t.text), "")
+                speakers.append({
+                    "id": sid,
+                    "label": f"Speaker {i + 1}",
+                    "total_speech_s": round(talk[spk], 2),
+                    "turn_count": len(own),
+                    "first_heard_s": round(min(t.start for t in own), 2),
+                    "sample_text": sample[:240],
+                    # Chapters this voice appears in — "the narrator is in all 12".
+                    "chapters": sorted({ci for t in own if (ci := chapter_of(chapters, t.start)) is not None}),
+                    "candidates": cands,
+                })
+        finally:
+            if low_vram and not stub:
+                models.release("embedder")
+
+        turn_rows = [
+            {"speaker": final_id[t.speaker], "start": round(t.start, 3), "end": round(t.end, 3),
+             "text": t.text, "overlap": t.overlap, "chapter": chapter_of(chapters, t.start)}
+            for t in turns
+        ]
+        credits = find_credits(turn_rows)
+        for sp in speakers:
+            sp["credits"] = credits.get(sp["id"], [])
+
+        sounds: dict = {"sfx": [], "vocal": [], "ambience": [], "music": []}
+        if do_separate:
+            from dissect_sounds import find_sounds
+            try:
+                sounds = find_sounds(env, reader, chapters, models, stage(0.88, 0.96))
+            finally:
+                if low_vram:
+                    models.release("tagger")
     finally:
-        shutil.rmtree(tmp, ignore_errors=True)
-
-    # Re-key turns and centroids onto global speakers.
-    for t in turns:
-        t.speaker = mapping.get(t.speaker, t.speaker)
-    merged: dict[str, list[np.ndarray]] = {}
-    for local, v in centroids.items():
-        merged.setdefault(mapping.get(local, local), []).append(v)
-    global_centroids = {k: (np.mean(v, 0) / (np.linalg.norm(np.mean(v, 0)) + 1e-9)) for k, v in merged.items()}
-    turns.sort(key=lambda t: t.start)
-    mark_overlaps(turns)
-
-    if opts.transcribe and not stub:
-        transcribe_turns(models, turns, mono16, stage(0.53, 0.8))
-    words = WordIndex(turns)
-
-    # Stable, human-facing speaker ids: most speech first (usually the narrator).
-    talk: dict[str, float] = {}
-    for t in turns:
-        talk[t.speaker] = talk.get(t.speaker, 0.0) + (t.end - t.start)
-    order = sorted(talk, key=lambda s: -talk[s])
-    final_id = {s: f"S{i + 1}" for i, s in enumerate(order)}
-    by_speaker: dict[str, list[Turn]] = {}
-    for t in turns:
-        by_speaker.setdefault(t.speaker, []).append(t)
-
-    speakers = []
-    for i, spk in enumerate(order):
-        progress(0.8 + 0.08 * i / max(1, len(order)), "Choosing reference clips")
-        cands = pick_candidates(None if stub else models, turns, spk, env, do_separate, mono16, words,
-                                global_centroids.get(spk), opts)
-        sid = final_id[spk]
-        for k, c in enumerate(cands, 1):
-            c["id"] = f"{sid}_c{k}"
-            c["chapter"] = chapter_of(chapters, c["start"])
-            c["path"] = f"candidates/{c['id']}.wav"
-            export_clip(reader, "dialogue", c["start"], c["end"], out_dir / c["path"])
-        own = by_speaker[spk]
-        sample = next((t.text for t in sorted(own, key=lambda t: t.start - t.end) if t.text), "")
-        speakers.append({
-            "id": sid,
-            "label": f"Speaker {i + 1}",
-            "total_speech_s": round(talk[spk], 2),
-            "turn_count": len(own),
-            "first_heard_s": round(min(t.start for t in own), 2),
-            "sample_text": sample[:240],
-            # Chapters this voice appears in — "the narrator is in all 12".
-            "chapters": sorted({ci for t in own if (ci := chapter_of(chapters, t.start)) is not None}),
-            "candidates": cands,
-        })
-
-    turn_rows = [
-        {"speaker": final_id[t.speaker], "start": round(t.start, 3), "end": round(t.end, 3),
-         "text": t.text, "overlap": t.overlap, "chapter": chapter_of(chapters, t.start)}
-        for t in turns
-    ]
-    credits = find_credits(turn_rows)
-    for sp in speakers:
-        sp["credits"] = credits.get(sp["id"], [])
-
-    sounds: dict = {"sfx": [], "vocal": [], "ambience": [], "music": []}
-    if do_separate:
-        from dissect_sounds import find_sounds
-        sounds = find_sounds(env, reader, chapters, models, stage(0.88, 0.96))
+        reader.close()
 
     # Emotion per utterance, for real per-emotion palette references. Never
     # fatal: an import without emotions.json can be tagged later.
@@ -1105,6 +1255,9 @@ def run(models: Models, input_path: str, out_dir: Path, opts: DissectOptions,
         except Exception as exc:
             log.warning("emotion tagging failed", exc_info=True)
             warnings.append(f"Emotion tagging skipped ({exc.__class__.__name__}: {exc})")
+        finally:
+            if low_vram:
+                models.release("emotion")
 
     # Word timings are the bulk of a long transcript; keep them out of the
     # manifest the UI loads, next to it for later use (scene import).

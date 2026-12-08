@@ -31,12 +31,14 @@ Environment:
   PHARAOH_BREEZE_TRIES      takes per request            (3)
 """
 import asyncio
+from collections import OrderedDict
 import datetime
 import json
 import logging
 import os
 import re
 import sys
+import threading
 from pathlib import Path
 
 import uvicorn
@@ -56,9 +58,12 @@ REPO = Path(os.environ.get("PHARAOH_BREEZE_REPO", str(BREEZE_HOME / "breeze-tts"
 MODEL_DIR = Path(os.environ.get("PHARAOH_BREEZE_MODEL_DIR", str(BREEZE_HOME / "breeze-tts-2"))).expanduser()
 PRESET_DIR = Path(os.environ.get("PHARAOH_BREEZE_PRESETS", str(BREEZE_HOME / "presets"))).expanduser()
 ASR_MODEL = os.environ.get("PHARAOH_BREEZE_ASR", "openai/whisper-small.en")
+ATTN_IMPL = os.environ.get("PHARAOH_BREEZE_ATTN", "").strip()
 TRIES = max(1, int(os.environ.get("PHARAOH_BREEZE_TRIES", "3")))
 MAX_WER = float(os.environ.get("PHARAOH_BREEZE_MAX_WER", "0.25"))
 GENERATION_TIMEOUT_S = int(os.environ.get("PHARAOH_TTS_TIMEOUT_S", "300"))
+REF_CACHE_MAX = max(1, int(os.environ.get("PHARAOH_BREEZE_REF_CACHE", "256")))
+AUDIO_CODE_CACHE_MAX = max(1, int(os.environ.get("PHARAOH_BREEZE_AUDIO_CODE_CACHE", "64")))
 MODEL_VARIANT = "Breeze TTS 2"
 
 app = FastAPI(title="Pharaoh TTS Server (Breeze)", version="0.2.0")
@@ -109,6 +114,43 @@ _rt = None  # dict(tok, model, atok, runtime)
 _asr = None
 _gen_lock = asyncio.Lock()  # one generation at a time on one GPU
 _load_lock = asyncio.Lock()
+_asr_lock = threading.Lock()  # serialize Whisper calls across threads / unload
+_ref_verify_cache: "OrderedDict[tuple[str, int, int, str], tuple[str, bool]]" = OrderedDict()
+_ref_verify_cache_lock = threading.Lock()
+_audio_code_cache: "OrderedDict[tuple[str, int, int], object]" = OrderedDict()
+_audio_code_cache_lock = threading.Lock()
+
+
+def _install_audio_code_cache() -> None:
+    """Cache encoded reference audio codes by (path, mtime_ns, size) across lines and CFG branches."""
+    try:
+        import breeze_infer.templates as templates_mod
+    except Exception:
+        return
+    orig_encode = getattr(templates_mod, "_encode_prompt_audio", None)
+    if orig_encode is None or getattr(orig_encode, "_pharaoh_cached", False):
+        return
+
+    def _cached_encode_prompt_audio(audio_tokenizer, audio_path: str):
+        try:
+            st = os.stat(audio_path)
+            key = (str(audio_path), st.st_mtime_ns, st.st_size)
+        except OSError:
+            return orig_encode(audio_tokenizer, audio_path)
+        with _audio_code_cache_lock:
+            cached = _audio_code_cache.get(key)
+            if cached is not None:
+                _audio_code_cache.move_to_end(key)
+                return cached
+        codes = orig_encode(audio_tokenizer, audio_path)
+        with _audio_code_cache_lock:
+            _audio_code_cache[key] = codes
+            while len(_audio_code_cache) > AUDIO_CODE_CACHE_MAX:
+                _audio_code_cache.popitem(last=False)
+        return codes
+
+    _cached_encode_prompt_audio._pharaoh_cached = True  # type: ignore[attr-defined]
+    templates_mod._encode_prompt_audio = _cached_encode_prompt_audio
 
 
 def _load_breeze() -> dict:
@@ -121,12 +163,24 @@ def _load_breeze() -> dict:
     from breeze_infer.runtime import load_runtime, resolve_device, update_generation_config_for_breeze
     from models.fast_streaming import FastBreezeStreamingRuntime, FastStreamingConfig
 
-    tok, model, atok = load_runtime(MODEL_DIR, device=resolve_device(), attn_implementation="eager")
+    device = resolve_device()
+    preferred_attn = ATTN_IMPL or "sdpa"
+    used_attn = preferred_attn
+    try:
+        tok, model, atok = load_runtime(MODEL_DIR, device=device, attn_implementation=preferred_attn)
+    except Exception as exc:
+        if preferred_attn == "eager":
+            raise
+        log.warning("Breeze load with attn_implementation=%r failed (%s); falling back to 'eager'", preferred_attn, exc)
+        used_attn = "eager"
+        tok, model, atok = load_runtime(MODEL_DIR, device=device, attn_implementation="eager")
+
     update_generation_config_for_breeze(model)
+    _install_audio_code_cache()
     runtime = FastBreezeStreamingRuntime(
         model, atok, FastStreamingConfig(max_new_tokens=1500, max_seq_len=2048, repetition_penalty=1.1), tokenizer=tok)
-    log.info("Breeze TTS 2 loaded from %s", MODEL_DIR)
-    return {"tok": tok, "model": model, "atok": atok, "runtime": runtime}
+    log.info("Breeze TTS 2 loaded from %s (attn=%s)", MODEL_DIR, used_attn)
+    return {"tok": tok, "model": model, "atok": atok, "runtime": runtime, "attn": used_attn}
 
 
 def _load_asr():
@@ -134,9 +188,17 @@ def _load_asr():
         return None
     import torch
     from transformers import pipeline
-    dev = 0 if torch.cuda.is_available() else -1
-    log.info("Loading take checker %s", ASR_MODEL)
-    return pipeline("automatic-speech-recognition", model=ASR_MODEL, device=dev)
+    if torch.cuda.is_available():
+        dev = 0
+        dtype = torch.bfloat16 if torch.cuda.is_bf16_supported() else torch.float16
+    else:
+        dev = -1
+        dtype = torch.float32
+    log.info("Loading take checker %s (dtype=%s)", ASR_MODEL, dtype)
+    try:
+        return pipeline("automatic-speech-recognition", model=ASR_MODEL, device=dev, torch_dtype=dtype)
+    except TypeError:
+        return pipeline("automatic-speech-recognition", model=ASR_MODEL, device=dev, dtype=dtype)
 
 
 async def _ensure_model() -> str | None:
@@ -189,47 +251,84 @@ def wer(ref: str, hyp: str) -> float:
 
 
 def transcribe(path_or_audio, sr: int | None = None) -> str | None:
-    if _asr is None:
-        return None
-    if isinstance(path_or_audio, str):
-        out = _asr(path_or_audio)
-    else:
-        out = _asr({"raw": path_or_audio, "sampling_rate": sr})
+    with _asr_lock:
+        asr = _asr
+        if asr is None:
+            return None
+        if isinstance(path_or_audio, str):
+            out = asr(path_or_audio)
+        else:
+            out = asr({"raw": path_or_audio, "sampling_rate": sr})
     return (out.get("text") or "").strip()
 
 
 # ── Generation ───────────────────────────────────────────────────────────────
 
-def _synthesize(text: str, instruction: str | None, ref_audio: str | None, ref_text: str | None,
-                seed: int, cfg_scale: float, cfg_ref: float | None, cfg_ins: float | None):
-    import numpy as np
-    from breeze_infer.runtime import set_all_seeds
+def _prepare_inputs(text: str, instruction: str | None, ref_audio: str | None, ref_text: str | None,
+                    cfg_scale: float, cfg_ref: float | None, cfg_ins: float | None) -> dict:
     from breeze_infer.templates import get_template, prepare_inputs, select_template_name
 
-    tok, model, atok, rt = _rt["tok"], _rt["model"], _rt["atok"], _rt["runtime"]
-    req = {"id": f"r{seed}", "text": text, "speaker": "S0"}
+    tok, model, atok = _rt["tok"], _rt["model"], _rt["atok"]
+    req = {"id": "req", "text": text, "speaker": "S0"}
     if instruction:
         req["instruction"] = instruction
     if ref_audio:
         req["ref_audio_path"], req["ref_text"] = ref_audio, ref_text
     template = get_template(select_template_name(req))
     dual = cfg_ref is not None and cfg_ins is not None and bool(instruction) and bool(ref_audio)
+    return prepare_inputs(
+        tok, atok, model, [req], template,
+        guidance_scale=cfg_scale,
+        guidance_scale_ref=cfg_ref if dual else None,
+        guidance_scale_ins=cfg_ins if dual else None,
+    )
+
+
+def _run_prepared(inputs: dict, seed: int):
+    import numpy as np
+    from breeze_infer.runtime import set_all_seeds
+
+    rt = _rt["runtime"]
     set_all_seeds(seed)
-    inputs = prepare_inputs(tok, atok, model, [req], template,
-                            guidance_scale=cfg_scale,
-                            guidance_scale_ref=cfg_ref if dual else None,
-                            guidance_scale_ins=cfg_ins if dual else None)
-    chunks = [c.audio for c in rt.iter_audio_chunks(inputs, request_id=req["id"], seed=seed)]
+    chunks = [c.audio for c in rt.iter_audio_chunks(inputs, request_id=f"r{seed}", seed=seed)]
     return np.concatenate(chunks) if chunks else np.zeros(0, dtype="float32"), rt.sample_rate
+
+
+def _synthesize(text: str, instruction: str | None, ref_audio: str | None, ref_text: str | None,
+                seed: int, cfg_scale: float, cfg_ref: float | None, cfg_ins: float | None):
+    inputs = _prepare_inputs(text, instruction, ref_audio, ref_text, cfg_scale, cfg_ref, cfg_ins)
+    return _run_prepared(inputs, seed)
 
 
 def _verify_reference(ref_audio: str, ref_text: str) -> tuple[str, bool]:
     """The reference's real words: a missing or mismatched transcript is replaced."""
+    cache_key = None
+    try:
+        st = os.stat(ref_audio)
+        cache_key = (str(ref_audio), st.st_mtime_ns, st.st_size, ref_text)
+    except OSError:
+        pass
+
+    if cache_key is not None:
+        with _ref_verify_cache_lock:
+            cached = _ref_verify_cache.get(cache_key)
+            if cached is not None:
+                _ref_verify_cache.move_to_end(cache_key)
+                return cached
+
     heard = transcribe(ref_audio)
     if heard and (not ref_text.strip() or wer(ref_text, heard) > 0.3):
         log.info("reference transcript replaced (was %r)", ref_text[:60])
-        return heard, True
-    return ref_text, False
+        res = (heard, True)
+    else:
+        res = (ref_text, False)
+
+    if cache_key is not None and heard is not None:
+        with _ref_verify_cache_lock:
+            _ref_verify_cache[cache_key] = res
+            while len(_ref_verify_cache) > REF_CACHE_MAX:
+                _ref_verify_cache.popitem(last=False)
+    return res
 
 
 def _write_sidecar(path: str, meta: dict) -> None:
@@ -276,12 +375,22 @@ async def _run(job_id: str, p: dict) -> None:
             "instruct": instruction, "speaker": p.get("speaker"), "language": p.get("language", "en"),
             "cfg_scale": cfg}
     try:
+        if endpoint == "voice_design":
+            ref_audio = None
+        elif endpoint != "custom_voice" and ref_audio:
+            if not Path(ref_audio).is_file():
+                raise FileNotFoundError(f"reference audio not found: {ref_audio}")
+            jobs.update(job_id, progress=0.1, message="Checking the reference")
+            ref_text, corrected = await loop.run_in_executor(None, lambda: _verify_reference(ref_audio, ref_text))
+            if not ref_text.strip():
+                raise ValueError("the reference clip needs a transcript (and no checker is available to make one)")
+            meta["ref_transcript"] = ref_text
+            meta["ref_transcript_corrected"] = corrected
+            meta["parent"] = p.get("ref_audio_path")
+
         async with _gen_lock:
             if endpoint == "custom_voice":
                 ref_audio, ref_text = await _preset_reference(p.get("speaker") or "Vivian")
-            if endpoint == "voice_design":
-                ref_audio = None
-            elif ref_audio:
                 if not Path(ref_audio).is_file():
                     raise FileNotFoundError(f"reference audio not found: {ref_audio}")
                 jobs.update(job_id, progress=0.1, message="Checking the reference")
@@ -296,13 +405,16 @@ async def _run(job_id: str, p: dict) -> None:
             # bar is lower there — otherwise good whispers burn every retake.
             hushed = bool(instruction) and re.search(r"whisper|hush|breath|murmur|under (his|her|their) breath", instruction, re.I)
             max_wer = max(MAX_WER, 0.5) if hushed else MAX_WER
+            prepared_inputs = await loop.run_in_executor(
+                None,
+                lambda: _prepare_inputs(text, instruction, ref_audio, ref_text, cfg, p.get("cfg_ref"), p.get("cfg_ins")),
+            )
             best = None
             for k in range(TRIES):
                 s = seed + k * 1009
                 jobs.update(job_id, progress=0.15 + 0.7 * k / TRIES,
                             message="Generating" if k == 0 else f"Retaking (take {k + 1} of {TRIES})")
-                fut = loop.run_in_executor(None, lambda s=s: _synthesize(
-                    text, instruction, ref_audio, ref_text, s, cfg, p.get("cfg_ref"), p.get("cfg_ins")))
+                fut = loop.run_in_executor(None, lambda s=s: _run_prepared(prepared_inputs, s))
                 audio, sr = await asyncio.wait_for(fut, timeout=GENERATION_TIMEOUT_S)
                 heard = await loop.run_in_executor(None, lambda: transcribe(audio, sr))
                 score = wer(want, heard) if heard is not None else 0.0
@@ -458,7 +570,12 @@ async def load() -> dict:
 async def unload() -> dict:
     global _rt, _asr
     async with _gen_lock:
-        _rt, _asr = None, None
+        with _asr_lock:
+            _rt, _asr = None, None
+        with _ref_verify_cache_lock:
+            _ref_verify_cache.clear()
+        with _audio_code_cache_lock:
+            _audio_code_cache.clear()
         import gc
         gc.collect()
         try:

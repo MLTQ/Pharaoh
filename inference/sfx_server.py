@@ -25,7 +25,16 @@ from fastapi.middleware.cors import CORSMiddleware
 from starlette.background import BackgroundTask
 from pydantic import BaseModel
 
-from _common import JobStore, new_job_id, remap_path, register_upload_route, server_output_path, is_server_owned, spawn_job
+from _common import (
+    JobStore,
+    inference_lock,
+    is_server_owned,
+    new_job_id,
+    register_upload_route,
+    remap_path,
+    server_output_path,
+    spawn_job,
+)
 
 
 def _write_sidecar(audio_path: str, meta: dict) -> None:
@@ -591,10 +600,6 @@ async def _run_sfx(job_id: str, params: dict) -> None:
 
 async def _run_moss_sfx(job_id: str, params: dict) -> None:
     jobs.update(job_id, status="running", progress=0.02, message="Starting MOSS")
-    err = await _ensure_moss()
-    if err:
-        jobs.update(job_id, status="failed", error=err)
-        return
     out_path = remap_path(params.get("output_path")) or server_output_path(job_id)
     duration = min(float(params.get("duration_seconds", 3.0)), MOSS_MAX_S)
     # Woosh's default of 4 steps is far too few for MOSS (trained for 100).
@@ -606,15 +611,20 @@ async def _run_moss_sfx(job_id: str, params: dict) -> None:
         "negative_prompt": params.get("negative_prompt", ""), "output_path": out_path,
     }
     try:
-        async with _moss_lock:
-            jobs.update(job_id, progress=0.1, message="Generating")
-            _moss_proc.stdin.write((json.dumps(req) + "\n").encode())
-            await _moss_proc.stdin.drain()
-            res = await _moss_read_reply(timeout=600)
+        async with inference_lock():
+            err = await _ensure_moss()
+            if err:
+                jobs.update(job_id, status="failed", error=err)
+                return
+            async with _moss_lock:
+                jobs.update(job_id, progress=0.1, message="Generating")
+                _moss_proc.stdin.write((json.dumps(req) + "\n").encode())
+                await _moss_proc.stdin.drain()
+                res = await _moss_read_reply(timeout=600)
         if not res.get("ok"):
             jobs.update(job_id, status="failed", error=res.get("error", "MOSS failed"))
             return
-        _write_sidecar(out_path, {
+        await asyncio.to_thread(_write_sidecar, out_path, {
             "model": "moss-soundeffect-v2", "model_variant": "MOSS-SFX-v2",
             "prompt": params.get("prompt", ""), "seed": req["seed"],
             "duration_target_ms": int(float(params.get("duration_seconds", 3.0)) * 1000),
@@ -633,14 +643,6 @@ async def _run_woosh_sfx(job_id: str, params: dict) -> None:
 
     jobs.update(job_id, status="running", progress=0.02)
 
-    # Auto-load on first generate — matches TTS behavior
-    err = await _ensure_model()
-    if err:
-        log.warning(f"Job {job_id} failed: {err}")
-        jobs.update(job_id, status="failed", error=err)
-        return
-
-    jobs.update(job_id, progress=0.05)
     try:
         import sys
         import torch
@@ -660,21 +662,7 @@ async def _run_woosh_sfx(job_id: str, params: dict) -> None:
         # longer than this are looped by the renderer.
         duration = min(float(params.get("duration_seconds", 3.0)), WOOSH_MAX_S)
         out_path = remap_path(params.get("output_path")) or server_output_path(job_id)
-
-        torch.manual_seed(seed)
-
         latent_frames = max(50, round(duration * FRAMES_PER_S))
-        noise = torch.randn(1, LATENT_CHANS, latent_frames).to(_device)
-
-        jobs.update(job_id, progress=0.15)
-
-        cond = _ldm.get_cond(
-            {"audio": None, "description": [prompt]},
-            no_dropout=True,
-            device=_device,
-        )
-
-        jobs.update(job_id, progress=0.25)
 
         # Build renoise schedule (first element is always 0)
         if steps == 4:
@@ -683,10 +671,15 @@ async def _run_woosh_sfx(job_id: str, params: dict) -> None:
             # Linearly interpolate a schedule
             renoise = [0] + [0.5 * (1 - i / (steps - 1)) for i in range(1, steps)]
 
-        loop = asyncio.get_event_loop()
-
         def _infer():
             with torch.inference_mode():
+                torch.manual_seed(seed)
+                noise = torch.randn(1, LATENT_CHANS, latent_frames).to(_device)
+                cond = _ldm.get_cond(
+                    {"audio": None, "description": [prompt]},
+                    no_dropout=True,
+                    device=_device,
+                )
                 x = sample_euler(
                     model=_ldm,
                     noise=noise,
@@ -697,7 +690,16 @@ async def _run_woosh_sfx(job_id: str, params: dict) -> None:
                 )
                 return _ldm.autoencoder.inverse(x)
 
-        audio = await loop.run_in_executor(None, _infer)
+        async with inference_lock():
+            # Auto-load on first generate — matches TTS behavior
+            err = await _ensure_model()
+            if err:
+                log.warning(f"Job {job_id} failed: {err}")
+                jobs.update(job_id, status="failed", error=err)
+                return
+
+            jobs.update(job_id, progress=0.15)
+            audio = await asyncio.to_thread(_infer)
 
         jobs.update(job_id, progress=0.85)
 
@@ -706,9 +708,9 @@ async def _run_woosh_sfx(job_id: str, params: dict) -> None:
         audio = audio / peak
 
         Path(out_path).parent.mkdir(parents=True, exist_ok=True)
-        await loop.run_in_executor(None, lambda: torchaudio.save(out_path, audio[0], sample_rate=SAMPLE_RATE))
+        await asyncio.to_thread(torchaudio.save, out_path, audio[0], sample_rate=SAMPLE_RATE)
         dur_ms = int(audio.shape[-1] / SAMPLE_RATE * 1000)
-        _write_sidecar(out_path, {
+        await asyncio.to_thread(_write_sidecar, out_path, {
             "model": "woosh-dflow", "model_variant": "Woosh-DFlow",
             "prompt": params.get("prompt", ""), "seed": params.get("seed", 0),
             "duration_target_ms": int(params.get("duration_seconds", 3.0) * 1000),
@@ -766,47 +768,48 @@ async def _run_native_audioldm_sfx(job_id: str, params: dict) -> None:
                 "-n", str(max(1, waveforms)),
                 "--seed", str(seed),
             ]
-            log.info("Running native AudioLDM: %s", " ".join(cmd))
-            proc = await asyncio.create_subprocess_exec(
-                *cmd,
-                stdout=asyncio.subprocess.PIPE,
-                stderr=asyncio.subprocess.PIPE,
-                # PyTorch 2.6 made torch.load(weights_only=True) the default and
-                # the audioldm package's checkpoint (its own released model, in
-                # PHARAOH_AUDIOLDM_CACHE_DIR) is refused ("Unsupported operand
-                # 60"), so every AudioLDM job failed. This subprocess loads
-                # nothing else.
-                env={**os.environ, "TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD": "1"},
-            )
-            output_tail: list[str] = []
-            progress_state = {"value": 0.08}
-
-            def update_progress_from_output(line: str) -> None:
-                parsed = _native_audioldm_output_progress(line)
-                if parsed is None or parsed <= progress_state["value"]:
-                    return
-                progress_state["value"] = parsed
-                jobs.update(job_id, progress=parsed)
-
-            stdout_task = asyncio.create_task(
-                _pump_subprocess_stream(proc.stdout, "stdout", output_tail, update_progress_from_output)
-            )
-            stderr_task = asyncio.create_task(
-                _pump_subprocess_stream(proc.stderr, "stderr", output_tail, update_progress_from_output)
-            )
-            wait_task = asyncio.create_task(proc.wait())
-
-            while not wait_task.done():
-                await asyncio.sleep(5.0)
-                jobs.update(job_id, progress=progress_state["value"])
-                log.info(
-                    "AudioLDM job %s still running (progress %.0f%%)",
-                    job_id,
-                    progress_state["value"] * 100,
+            async with inference_lock():
+                log.info("Running native AudioLDM: %s", " ".join(cmd))
+                proc = await asyncio.create_subprocess_exec(
+                    *cmd,
+                    stdout=asyncio.subprocess.PIPE,
+                    stderr=asyncio.subprocess.PIPE,
+                    # PyTorch 2.6 made torch.load(weights_only=True) the default and
+                    # the audioldm package's checkpoint (its own released model, in
+                    # PHARAOH_AUDIOLDM_CACHE_DIR) is refused ("Unsupported operand
+                    # 60"), so every AudioLDM job failed. This subprocess loads
+                    # nothing else.
+                    env={**os.environ, "TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD": "1"},
                 )
+                output_tail: list[str] = []
+                progress_state = {"value": 0.08}
 
-            returncode = await wait_task
-            await asyncio.gather(stdout_task, stderr_task, return_exceptions=True)
+                def update_progress_from_output(line: str) -> None:
+                    parsed = _native_audioldm_output_progress(line)
+                    if parsed is None or parsed <= progress_state["value"]:
+                        return
+                    progress_state["value"] = parsed
+                    jobs.update(job_id, progress=parsed)
+
+                stdout_task = asyncio.create_task(
+                    _pump_subprocess_stream(proc.stdout, "stdout", output_tail, update_progress_from_output)
+                )
+                stderr_task = asyncio.create_task(
+                    _pump_subprocess_stream(proc.stderr, "stderr", output_tail, update_progress_from_output)
+                )
+                wait_task = asyncio.create_task(proc.wait())
+
+                while not wait_task.done():
+                    await asyncio.sleep(5.0)
+                    jobs.update(job_id, progress=progress_state["value"])
+                    log.info(
+                        "AudioLDM job %s still running (progress %.0f%%)",
+                        job_id,
+                        progress_state["value"] * 100,
+                    )
+
+                returncode = await wait_task
+                await asyncio.gather(stdout_task, stderr_task, return_exceptions=True)
             jobs.update(job_id, progress=0.94)
 
             if returncode != 0:
@@ -819,7 +822,7 @@ async def _run_native_audioldm_sfx(job_id: str, params: dict) -> None:
                 raise RuntimeError(f"native AudioLDM completed without a WAV output. Output: {msg}")
 
             out_path.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copyfile(candidates[0], out_path)
+            await asyncio.to_thread(shutil.copyfile, candidates[0], out_path)
             log.info("Native AudioLDM wrote %s from %s", out_path, candidates[0])
 
         _write_sidecar(str(out_path), {
@@ -838,13 +841,6 @@ async def _run_native_audioldm_sfx(job_id: str, params: dict) -> None:
 
 async def _run_diffusers_audioldm_sfx(job_id: str, params: dict) -> None:
     jobs.update(job_id, status="running", progress=0.02)
-    err = await _ensure_audioldm_model(params)
-    if err:
-        log.warning(f"Job {job_id} failed: {err}")
-        jobs.update(job_id, status="failed", error=err)
-        return
-
-    jobs.update(job_id, progress=0.08)
     try:
         import numpy as np
         import scipy.io.wavfile
@@ -859,11 +855,9 @@ async def _run_diffusers_audioldm_sfx(job_id: str, params: dict) -> None:
         waveforms = int(params.get("num_waveforms_per_prompt", 3))
         out_path = remap_path(params.get("output_path")) or server_output_path(job_id)
 
-        generator_device = "cuda" if _audioldm_device == "cuda" else "cpu"
-        generator = torch.Generator(generator_device).manual_seed(seed)
-        loop = asyncio.get_event_loop()
-
         def _infer():
+            generator_device = "cuda" if _audioldm_device == "cuda" else "cpu"
+            generator = torch.Generator(generator_device).manual_seed(seed)
             with torch.inference_mode():
                 result = _audioldm_pipe(
                     prompt,
@@ -876,7 +870,14 @@ async def _run_diffusers_audioldm_sfx(job_id: str, params: dict) -> None:
                 )
                 return _select_audioldm_candidate(result.audios)
 
-        audio = await loop.run_in_executor(None, _infer)
+        async with inference_lock():
+            err = await _ensure_audioldm_model(params)
+            if err:
+                log.warning(f"Job {job_id} failed: {err}")
+                jobs.update(job_id, status="failed", error=err)
+                return
+            jobs.update(job_id, progress=0.08)
+            audio = await asyncio.to_thread(_infer)
         jobs.update(job_id, progress=0.9)
 
         audio = np.asarray(audio, dtype=np.float32)
@@ -885,8 +886,8 @@ async def _run_diffusers_audioldm_sfx(job_id: str, params: dict) -> None:
         pcm = (np.clip(audio, -1.0, 1.0) * 32767.0).astype(np.int16)
 
         Path(out_path).parent.mkdir(parents=True, exist_ok=True)
-        scipy.io.wavfile.write(out_path, AUDIO_LDM_SAMPLE_RATE, pcm)
-        _write_sidecar(out_path, {
+        await asyncio.to_thread(scipy.io.wavfile.write, out_path, AUDIO_LDM_SAMPLE_RATE, pcm)
+        await asyncio.to_thread(_write_sidecar, out_path, {
             "model": "audioldm-audioldm-m-full", "model_variant": "AudioLDM-M-Full",
             "prompt": params.get("prompt", ""), "seed": params.get("seed", 0),
             "duration_target_ms": int(params.get("duration_seconds", 3.0) * 1000),
@@ -1031,14 +1032,30 @@ async def load(params: Optional[LoadParams] = None) -> dict:
     return {"status": "loaded", "woosh_dir": str(WOOSH_DIR)}
 
 
+@app.on_event("shutdown")
+async def _on_shutdown() -> None:
+    await _stop_moss()
+
+
 @app.post("/unload")
 async def unload() -> dict:
     global _model_loaded, _ldm, _audioldm_pipe, _audioldm_loaded_model_id
-    await _stop_moss()
-    _model_loaded = False
-    _ldm = None
-    _audioldm_pipe = None
-    _audioldm_loaded_model_id = None
+    async with inference_lock():
+        await _stop_moss()
+        _model_loaded = False
+        _ldm = None
+        _audioldm_pipe = None
+        _audioldm_loaded_model_id = None
+        import gc
+        gc.collect()
+        try:
+            import torch
+            if torch.backends.mps.is_available():
+                torch.mps.empty_cache()
+            elif torch.cuda.is_available():
+                torch.cuda.empty_cache()
+        except Exception:
+            pass
     return {"status": "unloaded"}
 
 

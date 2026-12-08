@@ -21,6 +21,8 @@ Training:
   Voice CONVERSION (POST /convert) uses rvc-python directly and works
   independently of Applio — training is a one-time pre-production step.
 """
+from __future__ import annotations
+
 import asyncio
 import re
 import datetime
@@ -28,7 +30,7 @@ import json
 import logging
 import os
 from pathlib import Path
-from typing import Optional
+from typing import List, Optional
 
 import uvicorn
 from fastapi import FastAPI, HTTPException, Query
@@ -37,7 +39,16 @@ from fastapi.middleware.cors import CORSMiddleware
 from starlette.background import BackgroundTask
 from pydantic import BaseModel
 
-from _common import JobStore, new_job_id, remap_path, register_upload_route, server_output_path, is_server_owned, spawn_job
+from _common import (
+    JobStore,
+    inference_lock,
+    is_server_owned,
+    new_job_id,
+    register_upload_route,
+    remap_path,
+    server_output_path,
+    spawn_job,
+)
 
 # Trained models live here when the client leaves the output paths empty
 # (a remote client can't name a path on this machine). Outside server-output/
@@ -53,9 +64,168 @@ app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_methods=["*"], all
 register_upload_route(app)
 jobs = JobStore()
 
-# Lazy-loaded RVCInference instance; guarded by _load_lock.
+# Lazy-loaded legacy RVCInference instance; guarded by _load_lock.
 _model = None
 _load_lock = asyncio.Lock()
+
+# ── Persistent Applio inference worker state ──────────────────────────────────
+
+APPLIO_REPLY = "@@APPLIO "
+_applio_proc: Optional[asyncio.subprocess.Process] = None
+_applio_start_lock = asyncio.Lock()
+_applio_stderr_tail: List[str] = []
+_applio_stderr_task: Optional[asyncio.Task] = None
+_applio_loaded_models: int = 0
+_applio_vram_mb: int = 0
+
+
+def _applio_paths() -> tuple[Path, Path, Path, Path]:
+    script_dir = Path(__file__).parent
+    applio_dir = Path(os.environ.get("PHARAOH_APPLIO_DIR", str(script_dir / ".applio")))
+    applio_venv = Path(os.environ.get("PHARAOH_APPLIO_VENV", str(script_dir / ".venv-applio")))
+    applio_python = applio_venv / "bin" / "python3"
+    worker_script = script_dir / "applio_infer_worker.py"
+    return applio_dir, applio_venv, applio_python, worker_script
+
+
+async def _applio_drain_stderr(stream: asyncio.StreamReader) -> None:
+    while True:
+        line = await stream.readline()
+        if not line:
+            return
+        text = line.decode("utf-8", errors="replace").rstrip()
+        if not text:
+            continue
+        _applio_stderr_tail.append(text)
+        del _applio_stderr_tail[:-60]
+        log.warning(f"[applio-infer] {text}")
+
+
+async def _applio_read_reply(timeout: float) -> dict:
+    assert _applio_proc is not None and _applio_proc.stdout is not None
+    deadline = asyncio.get_running_loop().time() + timeout
+    while True:
+        left = deadline - asyncio.get_running_loop().time()
+        if left <= 0:
+            raise TimeoutError("Applio inference worker timed out")
+        line = await asyncio.wait_for(_applio_proc.stdout.readline(), timeout=left)
+        if not line:
+            tail = "\n".join(_applio_stderr_tail[-12:])
+            raise RuntimeError(f"Applio inference worker exited unexpectedly: {tail}")
+        text = line.decode("utf-8", errors="replace")
+        if text.startswith(APPLIO_REPLY):
+            return json.loads(text[len(APPLIO_REPLY):])
+        stripped = text.strip()
+        if stripped:
+            log.info(f"[applio-infer] {stripped}")
+
+
+async def _stop_applio_worker() -> None:
+    global _applio_proc, _applio_stderr_task, _applio_loaded_models, _applio_vram_mb
+    proc = _applio_proc
+    _applio_proc = None
+    _applio_loaded_models = 0
+    _applio_vram_mb = 0
+    if proc is not None and proc.returncode is None:
+        try:
+            if proc.stdin is not None and not proc.stdin.is_closing():
+                proc.stdin.close()
+            await asyncio.wait_for(proc.wait(), timeout=10.0)
+        except Exception:
+            try:
+                proc.kill()
+                await proc.wait()
+            except Exception:
+                pass
+    if _applio_stderr_task is not None:
+        _applio_stderr_task.cancel()
+        _applio_stderr_task = None
+
+
+async def _ensure_applio_worker() -> Optional[str]:
+    """Ensure the persistent Applio inference daemon is running; auto-respawn if dead."""
+    global _applio_proc, _applio_stderr_task, _applio_loaded_models, _applio_vram_mb
+    async with _applio_start_lock:
+        if _applio_proc is not None and _applio_proc.returncode is None:
+            return None
+        _applio_proc = None
+        _applio_loaded_models = 0
+        _applio_vram_mb = 0
+
+        applio_dir, applio_venv, applio_python, worker_script = _applio_paths()
+        if not applio_python.is_file():
+            return (
+                f"Applio venv not found at {applio_venv}. "
+                "Run: PHARAOH_INSTALL_APPLIO=1 ./inference/setup.sh"
+            )
+        if not applio_dir.is_dir():
+            return (
+                f"Applio repo not found at {applio_dir}. "
+                "Run: PHARAOH_INSTALL_APPLIO=1 ./inference/setup.sh"
+            )
+        if not worker_script.is_file():
+            return f"applio_infer_worker.py not found at {worker_script}"
+
+        _applio_stderr_tail.clear()
+        log.info("Starting resident Applio inference worker (%s)", worker_script)
+        _applio_proc = await asyncio.create_subprocess_exec(
+            str(applio_python),
+            str(worker_script),
+            "--daemon",
+            "--applio-dir",
+            str(applio_dir),
+            stdin=asyncio.subprocess.PIPE,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+            cwd=str(applio_dir),
+            limit=1 << 20,
+        )
+        assert _applio_proc.stderr is not None
+        _applio_stderr_task = asyncio.create_task(_applio_drain_stderr(_applio_proc.stderr))
+        try:
+            ready = await _applio_read_reply(timeout=120.0)
+            if not ready.get("ready"):
+                raise RuntimeError(f"Applio worker failed handshake: {ready}")
+            return None
+        except Exception as exc:
+            await _stop_applio_worker()
+            return str(exc)
+
+
+async def _applio_call(req: dict, timeout: float = 600.0) -> dict:
+    """Send a JSON command to the persistent Applio daemon and await its reply."""
+    global _applio_loaded_models, _applio_vram_mb
+    err = await _ensure_applio_worker()
+    if err:
+        raise RuntimeError(err)
+    assert _applio_proc is not None and _applio_proc.stdin is not None
+    try:
+        _applio_proc.stdin.write((json.dumps(req) + "\n").encode("utf-8"))
+        await _applio_proc.stdin.drain()
+        res = await _applio_read_reply(timeout=timeout)
+    except Exception:
+        await _stop_applio_worker()
+        raise
+    if "loaded_models" in res:
+        try:
+            _applio_loaded_models = int(res["loaded_models"])
+        except (TypeError, ValueError):
+            pass
+    if "vram_mb" in res:
+        try:
+            _applio_vram_mb = int(res["vram_mb"])
+        except (TypeError, ValueError):
+            pass
+    return res
+
+
+async def _unload_applio_worker() -> None:
+    if _applio_proc is not None and _applio_proc.returncode is None:
+        try:
+            await _applio_call({"cmd": "unload", "id": new_job_id()}, timeout=30.0)
+        except Exception:
+            pass
+    await _stop_applio_worker()
 
 
 # ── Sidecar helper ────────────────────────────────────────────────────────────
@@ -452,6 +622,33 @@ def _do_convert(params: ConvertParams) -> None:
 
 # ── Async background workers ──────────────────────────────────────────────────
 
+async def _convert_via_worker(job_id: str, params: ConvertParams) -> None:
+    """Async RVC voice conversion via the persistent applio_infer_worker daemon."""
+    await asyncio.to_thread(Path(params.output_path).parent.mkdir, parents=True, exist_ok=True)
+    res = await _applio_call(
+        {
+            "cmd": "convert",
+            "id": job_id,
+            "input_path": params.input_path,
+            "output_path": params.output_path,
+            "pth_path": params.model_path,
+            "index_path": params.index_path or "",
+            "pitch_shift": params.pitch_shift,
+            "index_rate": params.index_rate,
+            "f0_method": params.f0_method,
+            "filter_radius": params.filter_radius,
+            "rms_mix_rate": params.rms_mix_rate,
+            "protect": params.protect,
+        },
+        timeout=600.0,
+    )
+    if not res.get("ok"):
+        raise RuntimeError(res.get("error", "Applio inference worker failed"))
+    if not Path(params.output_path).is_file():
+        raise RuntimeError(f"Conversion completed but output not found: {params.output_path}")
+    log.info(f"RVC conversion done: {params.output_path}")
+
+
 async def _run_train(job_id: str, params: TrainParams) -> None:
     """Background task: run RVC training and update job store."""
     jobs.update(job_id, status="running", progress=0.05)
@@ -466,12 +663,15 @@ async def _run_train(job_id: str, params: TrainParams) -> None:
 
     loop = asyncio.get_running_loop()
     try:
-        Path(params.output_model_path).parent.mkdir(parents=True, exist_ok=True)
-        Path(params.output_index_path).parent.mkdir(parents=True, exist_ok=True)
+        async with inference_lock():
+            # Free resident inference worker VRAM before starting VITS training.
+            await _unload_applio_worker()
+            await asyncio.to_thread(Path(params.output_model_path).parent.mkdir, parents=True, exist_ok=True)
+            await asyncio.to_thread(Path(params.output_index_path).parent.mkdir, parents=True, exist_ok=True)
 
-        jobs.update(job_id, progress=0.10)
-        import functools
-        await loop.run_in_executor(None, functools.partial(_do_train, params, job_id))
+            jobs.update(job_id, progress=0.10)
+            import functools
+            await loop.run_in_executor(None, functools.partial(_do_train, params, job_id))
 
         # Verify outputs exist
         if not Path(params.output_model_path).exists():
@@ -516,12 +716,12 @@ async def _run_convert(job_id: str, params: ConvertParams) -> None:
                     error=f"model_path not found: {params.model_path}")
         return
 
-    loop = asyncio.get_running_loop()
     try:
-        await loop.run_in_executor(None, _do_convert, params)
+        async with inference_lock():
+            await _convert_via_worker(job_id, params)
         jobs.update(job_id, progress=0.90)
 
-        _write_sidecar(params.output_path, {
+        await asyncio.to_thread(_write_sidecar, params.output_path, {
             "model": "rvc",
             "model_variant": "rvc-v2",
             "parent": params.input_path,
@@ -560,14 +760,26 @@ def _submit_convert(params: ConvertParams) -> dict:
 
 # ── Endpoints ─────────────────────────────────────────────────────────────────
 
+@app.on_event("shutdown")
+async def _on_shutdown() -> None:
+    await _stop_applio_worker()
+
+
 @app.get("/health")
 async def health() -> dict:
     """Return server and model-load status."""
+    global _applio_loaded_models, _applio_vram_mb
+    if _applio_proc is not None and _applio_proc.returncode is not None:
+        _applio_loaded_models = 0
+        _applio_vram_mb = 0
+    worker_alive = bool(_applio_proc is not None and _applio_proc.returncode is None)
     return {
         "status": "ok",
-        "model_loaded": True,   # conversion now uses applio_infer_worker (no singleton)
+        "model_loaded": bool(worker_alive or _model is not None),
+        "worker_alive": worker_alive,
+        "loaded_models": _applio_loaded_models,
         "model_variant": "rvc-v2",
-        "vram_mb": 0,
+        "vram_mb": _applio_vram_mb,
         "stub": False,
         "device": _detect_device(),
     }
@@ -685,7 +897,11 @@ async def download_index(job_id: str) -> FileResponse:
 
 @app.post("/load")
 async def load() -> dict:
-    """Eagerly load the RVCInference singleton (normally lazy-loaded on first convert)."""
+    """Eagerly start the persistent Applio inference daemon (or legacy RVCInference)."""
+    async with inference_lock():
+        err = await _ensure_applio_worker()
+        if err is None:
+            return {"status": "loaded"}
     err = await _ensure_model()
     if err:
         return {"status": "error", "error": err}
@@ -694,19 +910,21 @@ async def load() -> dict:
 
 @app.post("/unload")
 async def unload() -> dict:
-    """Release the RVCInference singleton to free VRAM/RAM."""
+    """Unload and stop the persistent Applio worker (and legacy singleton) to free VRAM/RAM."""
     global _model
-    _model = None
-    import gc
-    gc.collect()
-    try:
-        import torch
-        if torch.backends.mps.is_available():
-            torch.mps.empty_cache()
-        elif torch.cuda.is_available():
-            torch.cuda.empty_cache()
-    except Exception:
-        pass
+    async with inference_lock():
+        await _unload_applio_worker()
+        _model = None
+        import gc
+        gc.collect()
+        try:
+            import torch
+            if torch.backends.mps.is_available():
+                torch.mps.empty_cache()
+            elif torch.cuda.is_available():
+                torch.cuda.empty_cache()
+        except Exception:
+            pass
     return {"status": "unloaded"}
 
 

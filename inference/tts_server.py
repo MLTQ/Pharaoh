@@ -12,6 +12,8 @@ When the typed layout is present, the server auto-loads the right model
 for each endpoint without needing an explicit /load call.
 """
 import asyncio
+from collections import OrderedDict
+import inspect
 import logging
 import os
 from pathlib import Path
@@ -26,7 +28,16 @@ from pydantic import BaseModel
 import datetime
 import json
 
-from _common import JobStore, new_job_id, remap_path, register_upload_route, server_output_path, is_server_owned, spawn_job
+from _common import (
+    JobStore,
+    inference_lock,
+    is_server_owned,
+    new_job_id,
+    register_upload_route,
+    remap_path,
+    server_output_path,
+    spawn_job,
+)
 
 log = logging.getLogger(__name__)
 
@@ -103,8 +114,44 @@ _ENDPOINT_TYPE = {
 _tts_models: dict[str, "object"] = {}   # tts_model_type -> Qwen3TTSModel
 _load_lock   = asyncio.Lock()           # serializes loads (concurrent loads of
                                         # multi-GB checkpoints would thrash)
+VOICE_CLONE_PROMPT_CACHE_MAX = max(1, int(os.environ.get("PHARAOH_TTS_PROMPT_CACHE", "64")))
+_voice_clone_prompt_cache: "OrderedDict[tuple[str, int, int, str, bool], object]" = OrderedDict()
 
 OOM_MARKER = "TTS_OOM"  # error prefix the FE matches to show a memory toast
+
+
+def _supports_voice_clone_prompt(model) -> bool:
+    if not hasattr(model, "create_voice_clone_prompt") or not hasattr(model, "generate_voice_clone"):
+        return False
+    try:
+        sig = inspect.signature(model.generate_voice_clone)
+        return "voice_clone_prompt" in sig.parameters
+    except (TypeError, ValueError):
+        return False
+
+
+def _get_or_build_voice_clone_prompt(model, ref_audio_path: str, ref_transcript: str | None, x_vector_only_mode: bool):
+    """Return cached VoiceClonePromptItems for a local reference WAV, or None if unsupported."""
+    if not ref_audio_path or not _supports_voice_clone_prompt(model):
+        return None
+    try:
+        st = os.stat(ref_audio_path)
+    except OSError:
+        return None
+    key = (str(ref_audio_path), st.st_mtime_ns, st.st_size, ref_transcript or "", bool(x_vector_only_mode))
+    cached = _voice_clone_prompt_cache.get(key)
+    if cached is not None:
+        _voice_clone_prompt_cache.move_to_end(key)
+        return cached
+    prompt_items = model.create_voice_clone_prompt(
+        ref_audio=ref_audio_path,
+        ref_text=ref_transcript or None,
+        x_vector_only_mode=x_vector_only_mode,
+    )
+    _voice_clone_prompt_cache[key] = prompt_items
+    while len(_voice_clone_prompt_cache) > VOICE_CLONE_PROMPT_CACHE_MAX:
+        _voice_clone_prompt_cache.popitem(last=False)
+    return prompt_items
 
 
 def _resolve_model_dir(required_type: str) -> Path | None:
@@ -313,15 +360,6 @@ async def _run_tts(job_id: str, params: dict) -> None:
     jobs.update(job_id, status="running", progress=0.02)
 
     try:
-        # Auto-load correct model if needed
-        log.info(f"Job {job_id}: need '{required_type}' model (held: {sorted(_tts_models)})")
-        err = await _ensure_model(required_type)
-        if err:
-            log.warning(f"Job {job_id} failed: {err}")
-            jobs.update(job_id, status="failed", error=err)
-            return
-
-        jobs.update(job_id, progress=0.15)
         import soundfile as sf
         import torch
 
@@ -329,56 +367,80 @@ async def _run_tts(job_id: str, params: dict) -> None:
         language = _LANG_LABEL.get(params.get("language", "en"), "English")
         seed     = int(params.get("seed", 0))
 
-        if seed:
-            torch.manual_seed(seed)
+        async with inference_lock():
+            # Auto-load correct model if needed
+            log.info(f"Job {job_id}: need '{required_type}' model (held: {sorted(_tts_models)})")
+            err = await _ensure_model(required_type)
+            if err:
+                log.warning(f"Job {job_id} failed: {err}")
+                jobs.update(job_id, status="failed", error=err)
+                return
 
-        model = _tts_models[required_type]
+            jobs.update(job_id, progress=0.15)
+            if seed:
+                torch.manual_seed(seed)
 
-        if endpoint == "voice_design":
-            wavs, sr = await _run_blocking_generation(
-                job_id,
-                lambda: model.generate_voice_design(
-                    text=params["text"],
-                    instruct=params.get("voice_description", ""),
-                    language=language,
-                    temperature=params.get("temperature", 0.7),
-                    top_p=params.get("top_p", 0.9),
-                    max_new_tokens=params.get("max_new_tokens", 2048),
-                ),
-            )
-        elif endpoint == "voice_clone":
-            wavs, sr = await _run_blocking_generation(
-                job_id,
-                lambda: model.generate_voice_clone(
-                    text=params["text"],
-                    language=language,
-                    ref_audio=params.get("ref_audio_path", ""),
-                    ref_text=params.get("ref_transcript") or None,
-                    x_vector_only_mode=not params.get("icl_mode", False),
-                    temperature=params.get("temperature", 0.7),
-                    top_p=params.get("top_p", 0.9),
-                    max_new_tokens=params.get("max_new_tokens", 1024),
-                ),
-            )
-        else:
-            wavs, sr = await _run_blocking_generation(
-                job_id,
-                lambda: model.generate_custom_voice(
-                    text=params["text"],
-                    speaker=params.get("speaker", "Vivian"),
-                    language=language,
-                    instruct=params.get("instruct") or None,
-                    temperature=params.get("temperature", 0.7),
-                    top_p=params.get("top_p", 0.9),
-                    max_new_tokens=params.get("max_new_tokens", 2048),
-                ),
-            )
+            model = _tts_models[required_type]
+
+            if endpoint == "voice_design":
+                wavs, sr = await _run_blocking_generation(
+                    job_id,
+                    lambda: model.generate_voice_design(
+                        text=params["text"],
+                        instruct=params.get("voice_description", ""),
+                        language=language,
+                        temperature=params.get("temperature", 0.7),
+                        top_p=params.get("top_p", 0.9),
+                        max_new_tokens=params.get("max_new_tokens", 2048),
+                    ),
+                )
+            elif endpoint == "voice_clone":
+                ref_audio = remap_path(params.get("ref_audio_path")) or params.get("ref_audio_path", "")
+                ref_text = params.get("ref_transcript") or None
+                x_vector_only = not params.get("icl_mode", False)
+
+                def _gen_clone():
+                    cached_prompt = _get_or_build_voice_clone_prompt(model, ref_audio, ref_text, x_vector_only)
+                    if cached_prompt is not None:
+                        return model.generate_voice_clone(
+                            text=params["text"],
+                            language=language,
+                            voice_clone_prompt=cached_prompt,
+                            temperature=params.get("temperature", 0.7),
+                            top_p=params.get("top_p", 0.9),
+                            max_new_tokens=params.get("max_new_tokens", 1024),
+                        )
+                    return model.generate_voice_clone(
+                        text=params["text"],
+                        language=language,
+                        ref_audio=ref_audio,
+                        ref_text=ref_text,
+                        x_vector_only_mode=x_vector_only,
+                        temperature=params.get("temperature", 0.7),
+                        top_p=params.get("top_p", 0.9),
+                        max_new_tokens=params.get("max_new_tokens", 1024),
+                    )
+
+                wavs, sr = await _run_blocking_generation(job_id, _gen_clone)
+            else:
+                wavs, sr = await _run_blocking_generation(
+                    job_id,
+                    lambda: model.generate_custom_voice(
+                        text=params["text"],
+                        speaker=params.get("speaker", "Vivian"),
+                        language=language,
+                        instruct=params.get("instruct") or None,
+                        temperature=params.get("temperature", 0.7),
+                        top_p=params.get("top_p", 0.9),
+                        max_new_tokens=params.get("max_new_tokens", 2048),
+                    ),
+                )
 
         jobs.update(job_id, progress=0.9)
         Path(out_path).parent.mkdir(parents=True, exist_ok=True)
         loop = asyncio.get_running_loop()
         await loop.run_in_executor(None, lambda: sf.write(out_path, wavs[0], sr))
-        _write_sidecar(out_path, {
+        await asyncio.to_thread(_write_sidecar, out_path, {
             "model":              f"qwen3-tts-{endpoint}",
             "model_variant":      required_type,
             "prompt":             params.get("text", ""),
@@ -523,11 +585,15 @@ async def load(req: LoadRequest = LoadRequest()) -> dict:
 
 @app.post("/unload")
 async def unload(req: UnloadRequest = UnloadRequest()) -> dict:
-    if req.type:
-        _tts_models.pop(req.type, None)
-    else:
-        _tts_models.clear()
-    _free_memory_after_unload()
+    async with inference_lock():
+        if req.type:
+            _tts_models.pop(req.type, None)
+            if req.type == "base":
+                _voice_clone_prompt_cache.clear()
+        else:
+            _tts_models.clear()
+            _voice_clone_prompt_cache.clear()
+        _free_memory_after_unload()
     return {"status": "unloaded", "loaded_types": sorted(_tts_models)}
 
 

@@ -30,7 +30,16 @@ from pydantic import BaseModel
 
 import ace_step_tasks
 from ace_step_tasks import MUSIC_MODEL_DIR, model_dir_status as _model_dir_status
-from _common import JobStore, new_job_id, remap_path, register_upload_route, server_output_path, is_server_owned, spawn_job
+from _common import (
+    JobStore,
+    inference_lock,
+    is_server_owned,
+    new_job_id,
+    register_upload_route,
+    remap_path,
+    server_output_path,
+    spawn_job,
+)
 
 log = logging.getLogger(__name__)
 
@@ -167,24 +176,23 @@ class RepaintParams(BaseModel):
 async def _run_music(job_id: str, params: dict) -> None:
     jobs.update(job_id, status="running", progress=0.02)
 
-    err = await _ensure_model()
-    if err:
-        log.warning(f"Job {job_id} failed: {err}")
-        jobs.update(job_id, status="failed", error=err)
-        return
-
-    jobs.update(job_id, progress=0.05)
     try:
         endpoint = params.get("_endpoint", "text2music")
         out_path = remap_path(params.get("output_path")) or server_output_path(job_id)
-        jobs.update(job_id, progress=0.10)
-        loop = asyncio.get_running_loop()
-        await loop.run_in_executor(
-            None, lambda: ace_step_tasks.run_task(_pipeline, endpoint, params, out_path))
+
+        async with inference_lock():
+            err = await _ensure_model()
+            if err:
+                log.warning(f"Job {job_id} failed: {err}")
+                jobs.update(job_id, status="failed", error=err)
+                return
+
+            jobs.update(job_id, progress=0.10)
+            await asyncio.to_thread(ace_step_tasks.run_task, _pipeline, endpoint, params, out_path)
 
         dur_ms = int(float(params.get("duration_seconds", 30.0)) * 1000)
         take   = int(params.get("take_index", 1))
-        _write_sidecar(out_path, {
+        await asyncio.to_thread(_write_sidecar, out_path, {
             "model": "ace-step-v1", "model_variant": "ACE-Step-v1-3.5B",
             "prompt": params.get("caption", "") or params.get("prompt", ""),
             "seed": params.get("seed", 0),
@@ -303,17 +311,18 @@ async def load() -> dict:
 @app.post("/unload")
 async def unload() -> dict:
     global _pipeline
-    _pipeline = None
-    import gc
-    gc.collect()
-    try:
-        import torch
-        if torch.backends.mps.is_available():
-            torch.mps.empty_cache()
-        elif torch.cuda.is_available():
-            torch.cuda.empty_cache()
-    except Exception:
-        pass
+    async with inference_lock():
+        _pipeline = None
+        import gc
+        gc.collect()
+        try:
+            import torch
+            if torch.backends.mps.is_available():
+                torch.mps.empty_cache()
+            elif torch.cuda.is_available():
+                torch.cuda.empty_cache()
+        except Exception:
+            pass
     return {"status": "unloaded"}
 
 

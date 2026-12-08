@@ -22,6 +22,7 @@ import json
 import logging
 import os
 import subprocess
+import time
 from pathlib import Path
 
 import numpy as np
@@ -62,18 +63,149 @@ jobs = JobStore()
 _pipe = None
 _load_lock = asyncio.Lock()
 
+WEIGHTS_STATUS_TTL_S = float(os.environ.get("PHARAOH_YUE2_STATUS_TTL_S", "60"))
+_weights_status_cache: dict | None = None
+_weights_status_ts: float = 0.0
 
-def _weights_status() -> dict:
-    """Whether both snapshots are already in the Hugging Face cache."""
+# ── Persistent ACE-Step worker state (for repaint/cover) ─────────────────────
+
+ACE_REPLY = "@@ACESTEP "
+ACE_IDLE_TIMEOUT_S = float(os.environ.get("PHARAOH_ACE_IDLE_TIMEOUT_S", "300"))
+_ace_proc: "asyncio.subprocess.Process | None" = None
+_ace_start_lock = asyncio.Lock()
+_ace_stderr_tail: list[str] = []
+_ace_stderr_task: "asyncio.Task | None" = None
+
+
+def _weights_status(force: bool = False) -> dict:
+    """Whether both snapshots are already in the Hugging Face cache (TTL-cached)."""
+    global _weights_status_cache, _weights_status_ts
+    now = time.monotonic()
+    if not force and _weights_status_cache is not None and (now - _weights_status_ts) < WEIGHTS_STATUS_TTL_S:
+        return _weights_status_cache
     try:
         from huggingface_hub import snapshot_download
         for repo in (MODEL_REPO, VAE_REPO):
             snapshot_download(repo, local_files_only=True)
-        return {"ok": True, "reason": ""}
+        res = {"ok": True, "reason": ""}
     except Exception:
-        return {"ok": False, "reason": (
+        res = {"ok": False, "reason": (
             f"YuE2 weights not downloaded. Run: ./inference/setup.sh yue2 "
             f"(or hf download {MODEL_REPO} && hf download {VAE_REPO})")}
+    _weights_status_cache = res
+    _weights_status_ts = now
+    return res
+
+
+async def _weights_status_async(force: bool = False) -> dict:
+    now = time.monotonic()
+    if not force and _weights_status_cache is not None and (now - _weights_status_ts) < WEIGHTS_STATUS_TTL_S:
+        return _weights_status_cache
+    return await asyncio.to_thread(_weights_status, True)
+
+
+async def _ace_drain_stderr(stream: asyncio.StreamReader) -> None:
+    while True:
+        line = await stream.readline()
+        if not line:
+            return
+        text = line.decode("utf-8", errors="replace").rstrip()
+        if not text:
+            continue
+        _ace_stderr_tail.append(text)
+        del _ace_stderr_tail[:-60]
+        log.debug("ace-step: %s", text)
+
+
+async def _ace_read_reply(timeout: float) -> dict:
+    assert _ace_proc is not None and _ace_proc.stdout is not None
+    deadline = asyncio.get_running_loop().time() + timeout
+    while True:
+        left = deadline - asyncio.get_running_loop().time()
+        if left <= 0:
+            raise TimeoutError("ACE-Step worker timed out")
+        line = await asyncio.wait_for(_ace_proc.stdout.readline(), timeout=left)
+        if not line:
+            tail = " | ".join(_ace_stderr_tail[-5:])
+            raise RuntimeError(f"ACE-Step worker exited: {tail}")
+        text = line.decode("utf-8", errors="replace")
+        if text.startswith(ACE_REPLY):
+            return json.loads(text[len(ACE_REPLY):])
+
+
+async def _stop_ace_worker() -> None:
+    global _ace_proc, _ace_stderr_task
+    proc = _ace_proc
+    _ace_proc = None
+    if proc is not None and proc.returncode is None:
+        try:
+            if proc.stdin is not None and not proc.stdin.is_closing():
+                proc.stdin.close()
+            await asyncio.wait_for(proc.wait(), timeout=10.0)
+        except Exception:
+            try:
+                proc.kill()
+                await proc.wait()
+            except Exception:
+                pass
+    if _ace_stderr_task is not None:
+        _ace_stderr_task.cancel()
+        _ace_stderr_task = None
+
+
+async def _unload_ace_worker() -> None:
+    if _ace_proc is not None and _ace_proc.returncode is None:
+        try:
+            assert _ace_proc.stdin is not None
+            _ace_proc.stdin.write((json.dumps({"cmd": "unload", "id": new_job_id()}) + "\n").encode("utf-8"))
+            await _ace_proc.stdin.drain()
+            await _ace_read_reply(timeout=30.0)
+        except Exception:
+            pass
+    await _stop_ace_worker()
+
+
+async def _ensure_ace_worker() -> None:
+    global _ace_proc, _ace_stderr_task
+    async with _ace_start_lock:
+        if _ace_proc is not None and _ace_proc.returncode is None:
+            return
+        _ace_proc = None
+        _ace_stderr_tail.clear()
+        log.info("Starting resident ACE-Step worker (idle timeout %.0fs)", ACE_IDLE_TIMEOUT_S)
+        _ace_proc = await asyncio.create_subprocess_exec(
+            str(ACE_PYTHON),
+            str(SCRIPT_DIR / "ace_step_worker.py"),
+            "--daemon",
+            "--idle-timeout",
+            str(ACE_IDLE_TIMEOUT_S),
+            cwd=str(SCRIPT_DIR),
+            stdin=asyncio.subprocess.PIPE,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+            limit=1 << 20,
+        )
+        assert _ace_proc.stderr is not None
+        _ace_stderr_task = asyncio.create_task(_ace_drain_stderr(_ace_proc.stderr))
+        try:
+            ready = await _ace_read_reply(timeout=120.0)
+            if not ready.get("ready"):
+                raise RuntimeError(f"ACE-Step worker handshake failed: {ready}")
+        except Exception:
+            await _stop_ace_worker()
+            raise
+
+
+async def _ace_call(req: dict, timeout: float = 900.0) -> dict:
+    await _ensure_ace_worker()
+    assert _ace_proc is not None and _ace_proc.stdin is not None
+    try:
+        _ace_proc.stdin.write((json.dumps(req) + "\n").encode("utf-8"))
+        await _ace_proc.stdin.drain()
+        return await _ace_read_reply(timeout=timeout)
+    except Exception:
+        await _stop_ace_worker()
+        raise
 
 
 def _ace_available() -> bool:
@@ -116,12 +248,14 @@ async def _ensure_model() -> str | None:
     """Load the pipeline if needed. Returns an error string, else None."""
     if _pipe is not None:
         return None
-    status = _weights_status()
+    status = await _weights_status_async(force=True)
     if not status["ok"]:
         return status["reason"]
     async with _load_lock:
         if _pipe is not None:
             return None
+        # Free resident ACE-Step worker VRAM before loading YuE2.
+        await _unload_ace_worker()
         try:
             await asyncio.get_running_loop().run_in_executor(None, _do_load)
         except ImportError as exc:
@@ -267,7 +401,7 @@ async def _run_yue2(job_id: str, params: dict) -> None:
 
 
 async def _run_ace(job_id: str, endpoint: str, params: dict) -> None:
-    """Repaint/cover through ACE-Step v1 in its own interpreter."""
+    """Repaint/cover through persistent ACE-Step v1 daemon in its own interpreter."""
     jobs.update(job_id, status="running", progress=0.02)
     if not _ace_available():
         jobs.update(job_id, status="failed", error=(
@@ -277,18 +411,23 @@ async def _run_ace(job_id: str, endpoint: str, params: dict) -> None:
     async with inference_lock():
         out_path = remap_path(params.get("output_path")) or server_output_path(job_id)
         # Two 3B+ models don't both fit smaller cards; YuE2 reloads in seconds.
-        await asyncio.get_running_loop().run_in_executor(None, _do_unload)
+        if _pipe is not None:
+            await asyncio.get_running_loop().run_in_executor(None, _do_unload)
         jobs.update(job_id, progress=0.1)
-        job = json.dumps({"endpoint": endpoint, "params": params, "output_path": out_path})
-        proc = await asyncio.create_subprocess_exec(
-            str(ACE_PYTHON), str(SCRIPT_DIR / "ace_step_worker.py"), job,
-            cwd=str(SCRIPT_DIR), stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
-        _, stderr = await proc.communicate()
-        if proc.returncode != 0 or not Path(out_path).is_file():
-            tail = stderr.decode(errors="replace").strip().splitlines()[-5:]
-            error = "ACE-Step worker failed: " + " | ".join(tail)
-            if "out of memory" in error.lower():
-                error = f"{OOM_MARKER}: {error}"
+        try:
+            res = await _ace_call(
+                {"cmd": "run", "id": job_id, "endpoint": endpoint, "params": params, "output_path": out_path},
+                timeout=900.0,
+            )
+            if not res.get("ok") or not Path(out_path).is_file():
+                err = res.get("error") or "ACE-Step worker produced no output"
+                error = f"{OOM_MARKER}: {err}" if "out of memory" in err.lower() else f"ACE-Step worker failed: {err}"
+                jobs.update(job_id, status="failed", error=error)
+                return
+        except Exception as exc:
+            log.exception("ACE-Step worker failed")
+            err = str(exc)
+            error = f"{OOM_MARKER}: {err}" if "out of memory" in err.lower() else f"ACE-Step worker failed: {err}"
             jobs.update(job_id, status="failed", error=error)
             return
         spliced = False
@@ -344,9 +483,15 @@ def _submit(params: dict, endpoint: str) -> dict:
 
 # ── Endpoints ────────────────────────────────────────────────────────────────
 
+@app.on_event("shutdown")
+async def _on_shutdown() -> None:
+    await _stop_ace_worker()
+
+
 @app.get("/health")
 async def health() -> dict:
-    status = _weights_status()
+    status = await _weights_status_async(force=False)
+    ace_ok = _ace_available()
     return {
         "status": "ok",
         "engine": "yue2",
@@ -357,8 +502,9 @@ async def health() -> dict:
         "model_dir": MODEL_REPO,
         "model_dir_ready": status["ok"],
         "model_dir_error": status["reason"],
+        "ace_worker_alive": bool(_ace_proc is not None and _ace_proc.returncode is None),
         "capabilities": {"text2music": True, "instrumental": True,
-                         "repaint": _ace_available(), "cover": _ace_available()},
+                         "repaint": ace_ok, "cover": ace_ok},
     }
 
 
@@ -407,13 +553,15 @@ async def download_file(job_id: str) -> FileResponse:
 
 @app.post("/load")
 async def load() -> dict:
-    err = await _ensure_model()
+    async with inference_lock():
+        err = await _ensure_model()
     return {"status": "error", "error": err} if err else {"status": "loaded"}
 
 
 @app.post("/unload")
 async def unload() -> dict:
     async with inference_lock():
+        await _unload_ace_worker()
         await asyncio.get_running_loop().run_in_executor(None, _do_unload)
     return {"status": "unloaded"}
 
