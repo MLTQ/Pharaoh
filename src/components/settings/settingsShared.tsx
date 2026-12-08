@@ -34,7 +34,7 @@ export const MODELS = [
   {
     kind: "tts" as const,
     label: "TTS — Breeze TTS 2 (Qwen3-TTS fallback)",
-    description: "Voice synthesis — Breeze TTS 2 (design, clone, direction) when installed with ./inference/setup.sh breeze; otherwise Qwen3-TTS, 24 kHz · 5 variants",
+    description: "Voice synthesis — Breeze TTS 2 (design, clone, direction), or Qwen3-TTS fallback",
     port: 18001,
     variants: TTS_VARIANTS,
     install: "./inference/setup.sh breeze",

@@ -1,5 +1,5 @@
 import React from "react";
-import { Wave, PeaksWave } from "./atoms";
+import { PeaksWave } from "./atoms";
 import { PlayButton } from "./PlayButton";
 import type { Job, QaJobStatus } from "../../lib/types";
 
@@ -44,16 +44,25 @@ export const TakeRow: React.FC<TakeRowProps> = ({
             failed — {job.error?.slice(0, 60) ?? "unknown error"}
           </span>
         ) : running ? (
-          <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
-            <span style={{ fontSize: 10, color: accent, fontFamily: "var(--font-mono)" }}>
-              ◐ {Math.round(job.progress)}%
+          <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+            <div style={{ flex: 1, height: 3, background: "var(--line-1)", borderRadius: 2, overflow: "hidden" }}>
+              <div style={{
+                width: `${Math.max(4, Math.min(100, Math.round(job.progress)))}%`,
+                height: "100%",
+                background: accent,
+                transition: "width 0.25s ease-out",
+              }} />
+            </div>
+            <span style={{ fontSize: 10, color: accent, fontFamily: "var(--font-mono)", minWidth: 30, textAlign: "right" }}>
+              {Math.round(job.progress)}%
             </span>
-            <Wave width={100} height={14} seed={job.id.charCodeAt(0)} count={20} color={accent} opacity={0.4} />
           </div>
         ) : job.peaks ? (
           <PeaksWave peaks={job.peaks} width={140} height={18} color={accent} opacity={0.8} />
         ) : (
-          <Wave width={140} height={18} seed={job.id.charCodeAt(0)} count={28} color={accent} opacity={0.6} />
+          <div style={{ height: 18, display: "flex", alignItems: "center" }}>
+            <div style={{ width: "100%", height: 2, background: `color-mix(in oklch, ${accent} 35%, var(--line-1))`, borderRadius: 1 }} />
+          </div>
         )}
         {caption && !running && !failed && (
           <div style={{

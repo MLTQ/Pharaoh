@@ -28,7 +28,10 @@ interface NewSceneForm {
 export const PyramidView: React.FC<PyramidViewProps> = ({
   project, scenes, cast, activeSceneNo, onOpenScene, onOpenBible,
 }) => {
-  const { realProjectId, addScene, projectsDir, updateScene } = useProjectStore();
+  const realProjectId = useProjectStore((s) => s.realProjectId);
+  const addScene = useProjectStore((s) => s.addScene);
+  const projectsDir = useProjectStore((s) => s.projectsDir);
+  const updateScene = useProjectStore((s) => s.updateScene);
   const wrapRef = useRef<HTMLDivElement>(null);
   const [scale, setScale] = useState(1);
   const [manualScale, setManualScale] = useState<number | null>(null);
@@ -53,21 +56,31 @@ export const PyramidView: React.FC<PyramidViewProps> = ({
   const [tierMode, setTierMode] = useState<"plates" | "shape">("plates");
 
   // Per-scene asset pip counts, keyed by scene number (e.g. "S01"). Loads
-  // lazily once we have a real project and refreshes when a job completes for
-  // that scene (so newly generated/placed clips light up the pip row).
+  // once per project/scene-list change, then refreshes ONLY the affected
+  // scene when a job completes instead of rescanning every scene in the project.
   const [pipsByScene, setPipsByScene] = useState<Record<string, ScenePips>>({});
+  const scenesRef = useRef(scenes);
+  scenesRef.current = scenes;
+  const scenesKey = scenes.map((s) => `${s.no}:${s.slug ?? ""}`).join("|");
+  const seenCompletedJobsRef = useRef<Set<string>>(new Set());
   const completedJobsKey = useJobStore((s) =>
     s.jobs
       .filter((j) => j.status === "complete")
       .map((j) => `${j.id}:${j.scene_slug ?? ""}`)
       .join("|"),
   );
+
+  // Full load only when project or scene list changes.
   useEffect(() => {
     if (!realProjectId) { setPipsByScene({}); return; }
     let cancelled = false;
+    // Record already-completed jobs so the incremental effect doesn't re-fetch them.
+    seenCompletedJobsRef.current = new Set(
+      useJobStore.getState().jobs.filter((j) => j.status === "complete").map((j) => j.id),
+    );
     (async () => {
       const next: Record<string, ScenePips> = {};
-      await Promise.all(scenes.map(async (s) => {
+      await Promise.all(scenesRef.current.map(async (s) => {
         const slug = s.slug ?? deriveSlug(s.no, s.title);
         try {
           const rows = await readScript({ projectId: realProjectId, sceneSlug: slug });
@@ -79,7 +92,42 @@ export const PyramidView: React.FC<PyramidViewProps> = ({
       if (!cancelled) setPipsByScene(next);
     })();
     return () => { cancelled = true; };
-  }, [realProjectId, scenes.map((s) => `${s.no}:${s.slug ?? ""}`).join("|"), completedJobsKey]);
+  }, [realProjectId, scenesKey]);
+
+  // Incremental refresh: only re-read scripts for scenes with newly completed jobs.
+  useEffect(() => {
+    if (!realProjectId || !completedJobsKey) return;
+    const completed = useJobStore.getState().jobs.filter((j) => j.status === "complete");
+    const affectedSlugs = new Set<string>();
+    for (const j of completed) {
+      if (!seenCompletedJobsRef.current.has(j.id)) {
+        seenCompletedJobsRef.current.add(j.id);
+        if (j.scene_slug) affectedSlugs.add(j.scene_slug);
+      }
+    }
+    if (affectedSlugs.size === 0) return;
+
+    const targetScenes = scenesRef.current.filter((s) =>
+      affectedSlugs.has(s.slug ?? deriveSlug(s.no, s.title)),
+    );
+    if (targetScenes.length === 0) return;
+
+    let cancelled = false;
+    (async () => {
+      const updates: Record<string, ScenePips> = {};
+      await Promise.all(targetScenes.map(async (s) => {
+        const slug = s.slug ?? deriveSlug(s.no, s.title);
+        try {
+          const rows = await readScript({ projectId: realProjectId, sceneSlug: slug });
+          updates[s.no] = rowsToPips(rows);
+        } catch {
+          updates[s.no] = emptyPips();
+        }
+      }));
+      if (!cancelled) setPipsByScene((prev) => ({ ...prev, ...updates }));
+    })();
+    return () => { cancelled = true; };
+  }, [realProjectId, completedJobsKey]);
 
   const BASE_Y = 420;
   const PLATE_W = 184, PLATE_H = 188;
@@ -227,7 +275,7 @@ export const PyramidView: React.FC<PyramidViewProps> = ({
       return;
     }
     if (!realProjectId) {
-      setFormError("Open a real project first.");
+      setFormError("Open a project first.");
       return;
     }
     setFormBusy(true);
@@ -252,8 +300,6 @@ export const PyramidView: React.FC<PyramidViewProps> = ({
 
   return (
     <div className="pyramid">
-      <div className="grain" />
-
       {proseOpen && <ProseScriptDialog onClose={() => setProseOpen(false)} />}
 
       {/* Inline new-scene form (above pyramid canvas) */}
@@ -369,29 +415,18 @@ export const PyramidView: React.FC<PyramidViewProps> = ({
             viewBox={`0 0 ${W} ${H}`}
             preserveAspectRatio="none"
           >
-            <defs>
-              <linearGradient id="pgrad" x1="0" y1="0" x2="0" y2="1">
-                <stop offset="0" stopColor="oklch(0.42 0.025 145)" stopOpacity="0.5" />
-                <stop offset="1" stopColor="oklch(0.42 0.025 145)" stopOpacity="0.12" />
-              </linearGradient>
-            </defs>
             <polygon
               points={outline}
-              fill="url(#pgrad)"
-              stroke="oklch(0.5 0.025 145 / 0.5)"
+              fill="oklch(0.32 0.015 145 / 0.14)"
+              stroke="oklch(0.5 0.02 145 / 0.35)"
               strokeWidth="1"
               strokeDasharray="2 4"
             />
-            <line x1={APEX_X} y1="40" x2={first.left + 8} y2={BASE_Y - 4} stroke="oklch(0.5 0.025 145 / 0.4)" strokeWidth="0.8" strokeDasharray="2 3" />
-            <line x1={APEX_X} y1="40" x2={first.right - 8} y2={BASE_Y - 4} stroke="oklch(0.5 0.025 145 / 0.4)" strokeWidth="0.8" strokeDasharray="2 3" />
-            <line x1={APEX_X} y1="40" x2={APEX_X} y2={H - 40} stroke="oklch(0.5 0.025 145 / 0.22)" strokeWidth="0.8" strokeDasharray="1 4" />
-            <line x1="120" y1={BASE_Y - 30} x2={W - 120} y2={BASE_Y - 30} stroke="oklch(0.5 0.025 145 / 0.3)" strokeWidth="0.8" strokeDasharray="2 3" />
-            <line x1="60"  y1={lastBottom + 14} x2={W - 60} y2={lastBottom + 14} stroke="oklch(0.5 0.025 145 / 0.25)" strokeWidth="0.8" strokeDasharray="2 3" />
-            <g stroke="oklch(0.55 0.025 145 / 0.5)" strokeWidth="1" fill="none">
-              <path d={`M ${baseL} ${H - 40} L ${baseL} ${H - 60} M ${baseL} ${H - 40} L ${baseL + 20} ${H - 40}`} />
-              <path d={`M ${W - baseL} ${H - 40} L ${W - baseL} ${H - 60} M ${W - baseL} ${H - 40} L ${W - baseL - 20} ${H - 40}`} />
-              <path d={`M ${APEX_X} 40 L ${APEX_X - 20} 40 M ${APEX_X} 40 L ${APEX_X + 20} 40`} />
-            </g>
+            <line x1={APEX_X} y1="40" x2={first.left + 8} y2={BASE_Y - 4} stroke="oklch(0.5 0.02 145 / 0.3)" strokeWidth="0.8" strokeDasharray="2 3" />
+            <line x1={APEX_X} y1="40" x2={first.right - 8} y2={BASE_Y - 4} stroke="oklch(0.5 0.02 145 / 0.3)" strokeWidth="0.8" strokeDasharray="2 3" />
+            <line x1={APEX_X} y1="40" x2={APEX_X} y2={H - 40} stroke="oklch(0.5 0.02 145 / 0.18)" strokeWidth="0.8" strokeDasharray="1 4" />
+            <line x1="120" y1={BASE_Y - 30} x2={W - 120} y2={BASE_Y - 30} stroke="oklch(0.5 0.02 145 / 0.25)" strokeWidth="0.8" strokeDasharray="2 3" />
+            <line x1="60"  y1={lastBottom + 14} x2={W - 60} y2={lastBottom + 14} stroke="oklch(0.5 0.02 145 / 0.22)" strokeWidth="0.8" strokeDasharray="2 3" />
           </svg>
 
           {/* Title */}
@@ -400,13 +435,13 @@ export const PyramidView: React.FC<PyramidViewProps> = ({
             <div style={{ fontSize: 16, fontWeight: 600, color: "var(--fg-0)" }}>{project.title}</div>
           </div>
 
-          {/* Tier labels */}
-          <div style={{ position: "absolute", top: 30, left: APEX_X - 440, fontFamily: "var(--font-mono)", fontSize: 9, letterSpacing: "0.22em", textTransform: "uppercase", color: "var(--fg-4)", background: "var(--bg-1)", padding: "0 8px" }}>I · STORY BIBLE</div>
-          <div style={{ position: "absolute", top: BASE_Y - 36, left: tierLabelX, fontFamily: "var(--font-mono)", fontSize: 9, letterSpacing: "0.22em", textTransform: "uppercase", color: "var(--fg-4)", background: "var(--bg-1)", padding: "0 8px" }}>II · SCENES &amp; CONTINUITY</div>
+          {/* Section labels */}
+          <div style={{ position: "absolute", top: 30, left: APEX_X - 440, fontFamily: "var(--font-mono)", fontSize: 9, letterSpacing: "0.2em", textTransform: "uppercase", color: "var(--fg-4)", background: "var(--bg-0)", padding: "0 8px" }}>Story Bible</div>
+          <div style={{ position: "absolute", top: BASE_Y - 36, left: tierLabelX, fontFamily: "var(--font-mono)", fontSize: 9, letterSpacing: "0.2em", textTransform: "uppercase", color: "var(--fg-4)", background: "var(--bg-0)", padding: "0 8px" }}>Scenes</div>
 
           {/* Tier II projection toggle */}
           <div style={{
-            position: "absolute", top: BASE_Y - 41, left: tierLabelX + 220, zIndex: 6,
+            position: "absolute", top: BASE_Y - 41, left: tierLabelX + 100, zIndex: 6,
             display: "flex", background: "var(--bg-1)",
             border: "1px solid var(--line-1)", borderRadius: 2, overflow: "hidden",
           }}>
@@ -427,7 +462,7 @@ export const PyramidView: React.FC<PyramidViewProps> = ({
               </button>
             ))}
           </div>
-          <div style={{ position: "absolute", top: lastBottom + 6, left: 60, fontFamily: "var(--font-mono)", fontSize: 9, letterSpacing: "0.22em", textTransform: "uppercase", color: "var(--fg-4)", background: "var(--bg-1)", padding: "0 8px" }}>III · COMPOSITION &amp; MIX</div>
+          <div style={{ position: "absolute", top: lastBottom + 6, left: 60, fontFamily: "var(--font-mono)", fontSize: 9, letterSpacing: "0.2em", textTransform: "uppercase", color: "var(--fg-4)", background: "var(--bg-0)", padding: "0 8px" }}>Composition</div>
 
           {/* Apex card */}
           <div
@@ -536,7 +571,6 @@ export const PyramidView: React.FC<PyramidViewProps> = ({
                 >
                   <div className="plate-head">
                     <span className="plate-no">SCENE {s.no}</span>
-                    <span className="plate-rev">REV.{s.rev}</span>
                   </div>
                   <div className="plate-body">
                     <div className="plate-title">{s.title}</div>
@@ -575,7 +609,6 @@ export const PyramidView: React.FC<PyramidViewProps> = ({
                         background: placed ? color : "transparent",
                         opacity: placed ? 0.92 : 0.65,
                         border: `1.5px solid color-mix(in oklch, ${color} ${placed ? 60 : 90}%, black)`,
-                        boxShadow: placed ? `0 0 4px color-mix(in oklch, ${color} 40%, transparent)` : "none",
                       }}
                     />
                   );
@@ -701,11 +734,9 @@ export const PyramidView: React.FC<PyramidViewProps> = ({
         </div>
       </div>
 
-      {/* Coord display */}
+      {/* Zoom readout */}
       <div className="pyramid-coord">
-        <span>X {(-pan.x / (manualScale ?? scale)).toFixed(0)}</span><span>Y {(-pan.y / (manualScale ?? scale)).toFixed(0)}</span>
         <span>ZOOM {((manualScale ?? scale) * 100).toFixed(0)}%</span>
-        <span>SCALE 1:48</span>
       </div>
 
       {/* Zoom controls */}

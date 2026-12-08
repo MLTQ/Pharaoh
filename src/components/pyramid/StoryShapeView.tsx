@@ -228,9 +228,7 @@ export const StoryShapeView: React.FC<StoryShapeViewProps> = ({
                 touchAction: "none",
                 boxShadow: isActive
                   ? "0 0 0 3px color-mix(in oklch, var(--tts) 28%, transparent)"
-                  : shaped
-                    ? "0 0 5px color-mix(in oklch, var(--tts) 45%, transparent)"
-                    : "none",
+                  : "none",
                 transition: isDragging ? "none" : "top 0.12s ease-out",
                 zIndex: isDragging ? 3 : 2,
               }}

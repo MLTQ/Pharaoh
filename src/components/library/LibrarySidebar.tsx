@@ -22,7 +22,7 @@ export const LibrarySidebar: React.FC<{
   onCreate: () => void;
   onImportFile: () => void;
   onImportRecording: () => void;
-}> = ({ summaries, selectedId, loading, importing, saving, dirty, onSelect, onCreate, onImportFile, onImportRecording }) => {
+}> = ({ summaries, selectedId, loading, importing, saving, dirty: _dirty, onSelect, onCreate, onImportFile, onImportRecording }) => {
   return (
     <div style={{
       width: 240, flexShrink: 0,
@@ -70,7 +70,7 @@ export const LibrarySidebar: React.FC<{
       )}
       {!loading && summaries.length === 0 && (
         <div style={{ padding: "20px 14px", fontSize: 11, color: "var(--fg-4)", lineHeight: 1.6 }}>
-          No library characters yet. Create one with the + button, or use
+          No library characters yet. Create one with + New, or use
           "Save to library" from any character in a project.
         </div>
       )}
@@ -82,10 +82,7 @@ export const LibrarySidebar: React.FC<{
           <div
             key={s.library_id}
             className={`side-item ${active ? "active" : ""}`}
-            onClick={() => {
-              if (dirty && !active && !window.confirm("Discard unsaved changes?")) return;
-              onSelect(s.library_id);
-            }}
+            onClick={() => onSelect(s.library_id)}
             style={{ paddingTop: 8, paddingBottom: 8, cursor: "pointer" }}
           >
             <span className="ico">

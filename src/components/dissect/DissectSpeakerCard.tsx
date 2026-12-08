@@ -121,7 +121,7 @@ export const DissectSpeakerCard: React.FC<{
         }} />
         <span style={{ fontWeight: 600, fontSize: 13, color: "var(--fg-0)" }}>{speaker.label}</span>
         <span style={{ fontFamily: "var(--font-mono)", fontSize: 10, color: "var(--fg-3)" }}>
-          {fmtTime(speaker.total_speech_s)} of speech · {speaker.turn_count} turns · first at {fmtTime(speaker.first_heard_s)}
+          {fmtTime(speaker.total_speech_s)} of speech · {speaker.turn_count} lines · first at {fmtTime(speaker.first_heard_s)}
           {chapters.length > 1 && inChapters.length > 0 && (
             <span title={inChapters.map((i) => chapters[i]?.title).join("\n")}>
               {" "}· in {inChapters.length} of {chapters.length} chapters
@@ -212,7 +212,7 @@ export const DissectSpeakerCard: React.FC<{
                   type="radio" name={`gold-${speaker.id}`} checked={gold === c.id}
                   disabled={!on || !!assignedTo}
                   onChange={() => setGold(c.id)}
-                  title="Gold: the clip the voice is cloned from"
+                  title="Primary: the main reference clip used for voice cloning"
                 />
                 <span style={{
                   fontSize: 11.5, color: on ? "var(--fg-1)" : "var(--fg-3)",
@@ -241,7 +241,7 @@ export const DissectSpeakerCard: React.FC<{
                   )}
                   {c.similarity !== null && (
                     <span
-                      title="How much this clip sounds like the rest of this speaker (voice embedding similarity)"
+                      title="How closely this clip matches the rest of this speaker's voice"
                       style={{ color: c.similarity >= 0.8 ? "var(--st-rendered)" : c.similarity >= 0.65 ? "var(--fg-2)" : "var(--tts)" }}
                     >
                       match {(c.similarity * 100).toFixed(0)}%

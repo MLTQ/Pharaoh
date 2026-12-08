@@ -14,6 +14,7 @@
  */
 
 import React, { useState } from "react";
+import { Icon } from "../shared/atoms";
 import { PlayButton } from "../shared/PlayButton";
 import { TakeList, TakeRow, RunningBadge, EmptyTakes } from "../shared/TakeList";
 import {
@@ -371,14 +372,15 @@ export const LibraryPaletteTab: React.FC<{
       </div>
       {fromRecording && (
         <div style={{
-          border: "1px solid var(--line-2)", borderRadius: "var(--r)", background: "var(--bg-1)",
+          border: "1px solid var(--line-2)", borderRadius: "var(--radius)", background: "var(--bg-1)",
           padding: "10px 12px", marginBottom: 10,
         }}>
           <div style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
             <button className="btn btn-primary" onClick={handleBuildFromRecording} disabled={building}
                     style={{ background: "var(--tts)", borderColor: "var(--tts)", color: "var(--bg-1)" }}
                     title="Fill the palette with this character's own strongest lines per emotion from the recording">
-              {building ? "Building…" : "⤓ Build from recording"}
+              <Icon name="download" style={{ width: 12, height: 12 }} />
+              {building ? "Building…" : "Build from recording"}
             </button>
             <span style={{ flex: 1, fontSize: 11, color: "var(--fg-3)", minWidth: 200 }}>
               Imports {character.name}'s clearest lines for each emotion from the performance and approves the best as
@@ -431,7 +433,7 @@ export const LibraryPaletteTab: React.FC<{
             onChange={(e) => setPaletteTestLine(e.target.value)}
             placeholder={clonesVoice(character)
               ? "Optional: one line for every emotion (blank = each emotion's own sample line)…"
-              : "Test line to synthesise for palette takes…"}
+              : "Test line to synthesize for palette takes…"}
             style={{ width: "100%", fontSize: 12 }}
           />
         </div>
@@ -440,13 +442,13 @@ export const LibraryPaletteTab: React.FC<{
       {addingEmotion && (
         <div style={{
           padding: "12px 14px", marginBottom: 10,
-          border: "1px solid var(--tts)", borderRadius: "var(--r)",
+          border: "1px solid var(--tts)", borderRadius: "var(--radius)",
           background: "color-mix(in oklch, var(--tts) 6%, var(--bg-1))",
           display: "flex", flexDirection: "column", gap: 8,
         }}>
           <div style={{ display: "flex", gap: 8 }}>
             <div style={{ flex: 1 }}>
-              <label style={labelStyle}>Emotion key (slug)</label>
+              <label style={labelStyle}>Emotion name</label>
               <input
                 className="input" autoFocus
                 value={newEmotionKey}
@@ -462,7 +464,7 @@ export const LibraryPaletteTab: React.FC<{
                 value={newEmotionLabel}
                 onChange={(e) => setNewEmotionLabel(e.target.value)}
                 style={{ width: "100%", fontSize: 12 }}
-                placeholder="Defaults to key"
+                placeholder="Optional (defaults to name)"
               />
             </div>
           </div>
@@ -496,7 +498,7 @@ export const LibraryPaletteTab: React.FC<{
       {character.voice_assignment.emotional_palette.length === 0 && !addingEmotion ? (
         <div style={{
           padding: "14px 16px", textAlign: "center",
-          border: "1px dashed var(--line-2)", borderRadius: "var(--r)",
+          border: "1px dashed var(--line-2)", borderRadius: "var(--radius)",
           color: "var(--fg-4)", fontSize: 11.5, lineHeight: 1.6,
         }}>
           No palette entries. Click "+ Baseline set" for a ready-made starting palette, or "+ Add emotion".
@@ -604,7 +606,7 @@ const PaletteRow: React.FC<{
   return (
     <div style={{
       border: `1px solid ${approved ? "var(--st-rendered)" : "var(--line-1)"}`,
-      borderRadius: "var(--r)",
+      borderRadius: "var(--radius)",
       background: "var(--bg-1)",
       overflow: "hidden",
     }}>
@@ -620,9 +622,11 @@ const PaletteRow: React.FC<{
         }}>{expanded ? "▾" : "▸"}</span>
         <span style={{ flex: 1, fontSize: 12, color: "var(--fg-1)" }}>
           {entry.label}
-          <span style={{ fontFamily: "var(--font-mono)", fontSize: 9, color: "var(--fg-4)", marginLeft: 6 }}>
-            {entry.emotion}
-          </span>
+          {entry.label.toLowerCase() !== entry.emotion.toLowerCase() && (
+            <span style={{ fontFamily: "var(--font-mono)", fontSize: 9, color: "var(--fg-4)", marginLeft: 6 }}>
+              {entry.emotion}
+            </span>
+          )}
         </span>
         {entry.ref_audio_path && (
           <span onClick={(e) => e.stopPropagation()}>
@@ -670,7 +674,7 @@ const PaletteRow: React.FC<{
               title="Upload an existing recording (e.g. a voice actor take) as this emotion's reference"
               style={{ opacity: canGenerate ? 1 : 0.4 }}
             >Upload reference…</button>
-            {running && <RunningBadge label="Synthesising…" />}
+            {running && <RunningBadge label="Synthesizing…" />}
           </div>
 
           {allTakes.length === 0 && !running && (

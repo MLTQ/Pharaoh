@@ -46,9 +46,10 @@ export const SeriesHomeView: React.FC<{ seriesId: string }> = ({ seriesId }) => 
   const [library, setLibrary] = useState<LibraryCharacterSummary[]>([]);
   const [tab, setTab] = useState<Tab>("episodes");
   const [voiceTarget, setVoiceTarget] = useState<string | null>(null);
-  const [saveState, setSaveState] = useState<"saved" | "pending" | "saving" | "error">("saved");
+  const [saveState, setSaveState] = useState<"idle" | "pending" | "saving" | "saved" | "error">("idle");
   const [err, setErr] = useState<string | null>(null);
   const savedJson = useRef("");
+  const savedClearTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   useEffect(() => {
     getSeries(seriesId)
@@ -76,16 +77,27 @@ export const SeriesHomeView: React.FC<{ seriesId: string }> = ({ seriesId }) => 
   const save = useCallback(async (s: Series) => {
     const c = clean(s);
     const json = JSON.stringify(c);
-    if (json === savedJson.current) { setSaveState("saved"); return; }
+    if (json === savedJson.current) return;
+    if (savedClearTimer.current) {
+      clearTimeout(savedClearTimer.current);
+      savedClearTimer.current = null;
+    }
     setSaveState("saving");
     try {
       await updateSeries(c);
       savedJson.current = json;
       setSaveState("saved");
+      savedClearTimer.current = setTimeout(() => {
+        setSaveState((prev) => (prev === "saved" ? "idle" : prev));
+      }, 2500);
     } catch (e) {
       setSaveState("error");
       reportError("Save series", e);
     }
+  }, []);
+
+  useEffect(() => () => {
+    if (savedClearTimer.current) clearTimeout(savedClearTimer.current);
   }, []);
 
   // Debounced autosave.
@@ -132,11 +144,18 @@ export const SeriesHomeView: React.FC<{ seriesId: string }> = ({ seriesId }) => 
           ← All projects
         </button>
         <span style={{ ...monoMeta, color: saveState === "error" ? "var(--sfx)" : "var(--fg-4)" }}>
-          {writing ? `writing: ${writing.message.toLowerCase()} · ` : ""}
-          {saveState === "saved" ? "saved" : saveState === "error" ? "save failed" : "saving…"}
+          {writing ? `Writing: ${writing.message.toLowerCase()}` : ""}
+          {writing && saveState !== "idle" ? " · " : ""}
+          {saveState === "saving" || saveState === "pending"
+            ? "Saving…"
+            : saveState === "saved"
+              ? "Saved"
+              : saveState === "error"
+                ? "Save failed"
+                : ""}
         </span>
       </div>
-      <div style={{ ...monoMeta, color: "var(--music)", textTransform: "uppercase", letterSpacing: "0.14em", marginBottom: 4 }}>
+      <div style={{ ...monoMeta, color: "var(--fg-3)", textTransform: "uppercase", letterSpacing: "0.14em", marginBottom: 4 }}>
         Series
       </div>
       <div style={{ fontWeight: 600, fontSize: 26, color: "var(--fg-0)", letterSpacing: "-0.02em" }}>{draft.title}</div>
@@ -151,7 +170,7 @@ export const SeriesHomeView: React.FC<{ seriesId: string }> = ({ seriesId }) => 
               background: "none", border: "none", cursor: "pointer", whiteSpace: "nowrap",
               padding: "8px 12px", marginBottom: -1, fontSize: 12.5,
               color: tab === id ? "var(--fg-0)" : "var(--fg-3)",
-              borderBottom: `2px solid ${tab === id ? "var(--music)" : "transparent"}`,
+              borderBottom: `2px solid ${tab === id ? "var(--fg-0)" : "transparent"}`,
             }}
           >
             {label}

@@ -81,7 +81,7 @@ export const TakesPopover: React.FC<TakesPopoverProps> = ({
   const handleUseTake = async (job: Job) => {
     if (!job.output_path) return;
     if (!projectId || !sceneSlug) {
-      pushToast({ kind: "warn", title: "Open a real project to swap takes" });
+      pushToast({ kind: "warn", title: "Open a project to swap takes" });
       return;
     }
     try {
@@ -140,7 +140,7 @@ export const TakesPopover: React.FC<TakesPopoverProps> = ({
             fontFamily: "var(--font-mono)", fontSize: 9.5, letterSpacing: "0.08em",
             color: "var(--fg-4)", textTransform: "uppercase",
           }}>
-            Takes · row {rowIndex + 1}
+            Takes · cue {rowIndex + 1}
           </div>
           <div style={{ fontSize: 11, color: "var(--fg-2)", marginTop: 2, maxWidth: 280, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }} title={row?.prompt}>
             {row?.character ? `${row.character} · ` : ""}{row?.prompt || "—"}
@@ -150,7 +150,7 @@ export const TakesPopover: React.FC<TakesPopoverProps> = ({
           className="btn btn-sm"
           onClick={onClose}
           style={{ padding: "1px 6px", fontSize: 12, lineHeight: 1 }}
-          title="Close (Esc)"
+          title="Close"
         >×</button>
       </div>
 
@@ -158,7 +158,7 @@ export const TakesPopover: React.FC<TakesPopoverProps> = ({
       <div style={{ overflowY: "auto", flex: 1 }}>
         {takes.length === 0 ? (
           <div style={{ padding: 16, fontSize: 11, color: "var(--fg-4)", textAlign: "center" }}>
-            No takes yet for this row. Generate one from the Voice / Sound / Score panel.
+            No takes yet for this cue. Generate one from the Voice, Sound, or Score tab.
           </div>
         ) : (
           takes.map((job, i) => (
@@ -175,17 +175,6 @@ export const TakesPopover: React.FC<TakesPopoverProps> = ({
             />
           ))
         )}
-      </div>
-
-      {/* Footer */}
-      <div style={{
-        padding: "6px 12px",
-        borderTop: "1px solid var(--line-1)",
-        background: "var(--bg-2)",
-        fontFamily: "var(--font-mono)", fontSize: 9, color: "var(--fg-4)",
-        flexShrink: 0,
-      }}>
-        right-click a clip · ✓ approve · ✕ reject · use → bind to row
       </div>
     </div>
   );

@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useState } from "react";
-import { Icon, PeaksWave, Wave } from "../shared/atoms";
+import { PeaksWave, Wave } from "../shared/atoms";
 import { PlayButton } from "../shared/PlayButton";
 import { RichDirector, SceneRouter } from "./RichDirector";
 import { useGenerateJob } from "../../hooks/useGenerateJob";
@@ -338,7 +338,7 @@ export const MusicPanel: React.FC<MusicPanelProps> = ({ scenes, defaultScene }) 
         audioPath: selectedTake.audioPath,
         durationMs: selectedTake.durationMs,
       });
-      setRouteMessage(`Sent ${selectedTake.label} to music row ${result.rowIndex + 1}${result.replaced ? " (replaced)" : ""}.`);
+      setRouteMessage(`Sent ${selectedTake.label} to music cue ${result.rowIndex + 1}${result.replaced ? " (replaced)" : ""}.`);
     } catch (e) {
       setRouteMessage(`Send failed: ${String(e)}`);
     } finally {
@@ -347,22 +347,18 @@ export const MusicPanel: React.FC<MusicPanelProps> = ({ scenes, defaultScene }) 
   };
 
   return (
-    <div className="panel-view">
-      <div className="panel-main">
+    <div className="panel-view" style={{ gridTemplateColumns: "minmax(0, 1fr)" }}>
+      <div className="panel-main" style={{ maxWidth: 940 }}>
         <div className="panel-header">
           <div className="panel-header-left">
-            <span className="eyebrow music">score-v2 · {yue2 ? "yue2" : "ace-step"}</span>
-            <span className="ttl">Score Composition</span>
+            <span className="ttl">Score</span>
             <span className="desc">
-              {yue2
-                ? "Compose cues against the selected scene. YuE2 writes a score, then performs it; duration and BPM are set on the score."
-                : "Compose cues against the selected scene. Caption, lyrics, timing, and diffusion controls map directly to ACE-Step."}
+              Compose cues for the selected scene. Describe the mood, instrumentation, and pacing.
             </span>
           </div>
           <div style={{ display: "flex", flexDirection: "column", alignItems: "flex-end", gap: 4 }}>
             <button className="btn" style={{ borderColor: "var(--music-d)", color: "var(--music)", background: "color-mix(in oklch, var(--music) 10%, transparent)" }} onClick={handleGenerate} disabled={generating || !caption.trim()}>
-              <Icon name="sparkle" style={{ width: 14, height: 14 }} />
-              {generating ? "Submitting..." : "Compose cue"}
+              {generating ? "Submitting…" : "Compose cue"}
             </button>
             {genError && <span style={{ fontSize: 10, color: "var(--sfx)", maxWidth: 240, textAlign: "right" }}>{genError}</span>}
           </div>
@@ -386,7 +382,7 @@ export const MusicPanel: React.FC<MusicPanelProps> = ({ scenes, defaultScene }) 
 
         {yue2 && (
           <div className="field" style={{ marginTop: 12 }}>
-            <div className="field-label"><span>Suppress vocals</span><span className="hint">the melody moves to an instrument; no singing</span></div>
+            <div className="field-label"><span>Suppress vocals</span><span className="hint">instrumental lead; no singing</span></div>
             <div className="toggle-group">
               <button className={suppressVocals ? "active" : ""} onClick={() => setSuppressVocals(true)}>on</button>
               <button className={!suppressVocals ? "active" : ""} onClick={() => setSuppressVocals(false)}>off</button>
@@ -398,7 +394,7 @@ export const MusicPanel: React.FC<MusicPanelProps> = ({ scenes, defaultScene }) 
           <div style={{ marginTop: 12 }}>
             <div className="field-label" style={{ marginBottom: 6 }}>
               <span>Lyrics</span>
-              <span className="hint">{yue2 ? "sung words, with [Verse] / [Chorus] tags" : "optional; leave empty for instrumental/textless score"}</span>
+              <span className="hint">{yue2 ? "sung words, with [Verse] / [Chorus] tags" : "optional; leave empty for instrumental"}</span>
             </div>
             <textarea className="textarea" value={lyrics} onChange={(e) => setLyrics(e.target.value)} style={{ minHeight: 76, fontSize: 12, lineHeight: 1.5 }} />
           </div>
@@ -413,46 +409,53 @@ export const MusicPanel: React.FC<MusicPanelProps> = ({ scenes, defaultScene }) 
           </div>
         </div>
 
-        {!yue2 && (<>
-        <div className="field-row" style={{ marginTop: 12 }}>
-          <div className="field">
-            <div className="field-label"><span>LM model</span><span className="hint">ACE-Step</span></div>
-            <select className="input" value={lmModelSize} onChange={(e) => setLmModelSize(e.target.value)}>
-              <option value="1.7B">1.7B</option>
-              <option value="3.5B">3.5B</option>
-            </select>
-          </div>
-          <NumberControl label="Diffusion steps" hint="quality / time" min={10} max={200} step={1} value={diffusionSteps} onChange={(next) => setDiffusionSteps(Math.max(1, Math.floor(next || 60)))} />
-          <NumberControl label="Batch size" hint="candidates" min={1} max={4} step={1} value={batchSize} onChange={(next) => setBatchSize(Math.max(1, Math.floor(next || 1)))} />
-        </div>
-
-        <div style={{ marginTop: 12 }}>
-          <div className="field-label" style={{ marginBottom: 6 }}>
-            <span>Reference audio path</span>
-            <span className="hint">optional cover/style anchor</span>
-          </div>
-          <input className="input" value={referenceAudioPath} onChange={(e) => setReferenceAudioPath(e.target.value)} placeholder="/path/to/reference.wav" />
-        </div>
-        </>)}
-
-        <div className="field-row" style={{ marginTop: 12 }}>
-          <div className="field">
-            <div className="field-label"><span>Seed</span><span className="hint">deterministic</span></div>
-            <div style={{ display: "flex", gap: 6 }}>
-              <input className="input" type="number" value={seed} onChange={(e) => setSeed(Number(e.target.value) || 0)} />
-              <button className="btn btn-sm" onClick={() => setSeed(Math.floor(Math.random() * 99999))}>roll</button>
-            </div>
-          </div>
+        <details style={{ marginTop: 16, borderTop: "1px solid var(--line-1)", paddingTop: 12 }}>
+          <summary style={{ cursor: "pointer", fontSize: 11.5, color: "var(--fg-3)", userSelect: "none" }}>
+            Advanced
+          </summary>
           {!yue2 && (
+            <>
+              <div className="field-row" style={{ marginTop: 12 }}>
+                <div className="field">
+                  <div className="field-label"><span>LM model</span><span className="hint">ACE-Step</span></div>
+                  <select className="input" value={lmModelSize} onChange={(e) => setLmModelSize(e.target.value)}>
+                    <option value="1.7B">1.7B</option>
+                    <option value="3.5B">3.5B</option>
+                  </select>
+                </div>
+                <NumberControl label="Diffusion steps" hint="quality / time" min={10} max={200} step={1} value={diffusionSteps} onChange={(next) => setDiffusionSteps(Math.max(1, Math.floor(next || 60)))} />
+                <NumberControl label="Batch size" hint="candidates" min={1} max={4} step={1} value={batchSize} onChange={(next) => setBatchSize(Math.max(1, Math.floor(next || 1)))} />
+              </div>
+
+              <div style={{ marginTop: 12 }}>
+                <div className="field-label" style={{ marginBottom: 6 }}>
+                  <span>Reference audio path</span>
+                  <span className="hint">optional cover/style anchor</span>
+                </div>
+                <input className="input" value={referenceAudioPath} onChange={(e) => setReferenceAudioPath(e.target.value)} placeholder="/path/to/reference.wav" />
+              </div>
+            </>
+          )}
+
+          <div className="field-row" style={{ marginTop: 12 }}>
             <div className="field">
-              <div className="field-label"><span>Thinking mode</span><span className="hint">ACE-Step flag</span></div>
-              <div className="toggle-group">
-                <button className={!thinkingMode ? "active" : ""} onClick={() => setThinkingMode(false)}>off</button>
-                <button className={thinkingMode ? "active" : ""} onClick={() => setThinkingMode(true)}>on</button>
+              <div className="field-label"><span>Seed</span><span className="hint">deterministic</span></div>
+              <div style={{ display: "flex", gap: 6 }}>
+                <input className="input" type="number" value={seed} onChange={(e) => setSeed(Number(e.target.value) || 0)} />
+                <button className="btn btn-sm" onClick={() => setSeed(Math.floor(Math.random() * 99999))}>Roll</button>
               </div>
             </div>
-          )}
-        </div>
+            {!yue2 && (
+              <div className="field">
+                <div className="field-label"><span>Thinking mode</span><span className="hint">ACE-Step flag</span></div>
+                <div className="toggle-group">
+                  <button className={!thinkingMode ? "active" : ""} onClick={() => setThinkingMode(false)}>off</button>
+                  <button className={thinkingMode ? "active" : ""} onClick={() => setThinkingMode(true)}>on</button>
+                </div>
+              </div>
+            )}
+          </div>
+        </details>
 
         <div className="kicker" style={{ margin: "20px 0 8px" }}>Generated for {sceneSlug ?? "scene"} · {sceneJobs.length + persistedOnly.length}</div>
         <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
@@ -479,27 +482,16 @@ export const MusicPanel: React.FC<MusicPanelProps> = ({ scenes, defaultScene }) 
             />
           ))}
           {sceneJobs.length === 0 && persistedOnly.length === 0 && (
-            <div style={{ padding: 24, textAlign: "center", border: "1px dashed var(--line-2)", borderRadius: "var(--r)", fontSize: 11, color: "var(--fg-4)", lineHeight: 1.6 }}>
+            <div style={{ padding: 24, textAlign: "center", border: "1px dashed var(--line-2)", borderRadius: "var(--radius)", fontSize: 11, color: "var(--fg-4)", lineHeight: 1.6 }}>
               No score cues generated for this scene yet.
             </div>
           )}
           {selectableTakes.length > 0 && (
             <div style={{ fontFamily: "var(--font-mono)", fontSize: 9.5, color: selectedTake ? "var(--music)" : "var(--fg-4)", letterSpacing: "0.05em" }}>
               {selectedTake ? `selected · ${selectedTake.label}` : "select a completed cue to route it"}
-              {routing ? " · sending..." : ""}
+              {routing ? " · sending…" : ""}
             </div>
           )}
-        </div>
-      </div>
-
-      <div className="panel-side">
-        <div className="panel-side-section">
-          <h3>Parameter map</h3>
-          <div style={{ fontSize: 11, color: "var(--fg-3)", lineHeight: 1.65 }}>
-            {yue2
-              ? "YuE2 plans a score from the caption, then plays it. Duration trims the score to whole bars, BPM is written into it, and key joins the caption. With vocals suppressed, the sung line becomes the lead instrument. Each take keeps its score as <take>.wav.score.abc."
-              : "Caption, lyrics, duration, BPM, key, LM model size, diffusion steps, thinking mode, seed, and batch size are sent to ACE-Step."}
-          </div>
         </div>
       </div>
     </div>

@@ -17,9 +17,8 @@ export const TwoCol: React.FC<{ children: React.ReactNode; min?: number }> = ({ 
 
 export const Card: React.FC<{ children: React.ReactNode; accent?: boolean; style?: React.CSSProperties }> = ({ children, accent, style }) => (
   <div style={{
-    padding: 18, borderRadius: 4, marginBottom: 14,
-    border: `1px solid ${accent ? "var(--music)" : "var(--line-1)"}`,
-    background: accent ? "color-mix(in oklch, var(--music) 5%, var(--bg-2))" : "var(--bg-2)",
+    padding: "16px 0", marginBottom: 16,
+    borderBottom: `1px solid ${accent ? "var(--line-2)" : "var(--line-1)"}`,
     ...style,
   }}>{children}</div>
 );
@@ -62,5 +61,5 @@ export const labelStyle: React.CSSProperties = {
 export const monoMeta: React.CSSProperties = {
   fontFamily: "var(--font-mono)", fontSize: 9.5, letterSpacing: "0.04em", color: "var(--fg-4)",
 };
-export const linkStyle: React.CSSProperties = { color: "var(--music)", textDecoration: "underline", cursor: "pointer" };
-export const primaryBtn: React.CSSProperties = { background: "var(--music)", borderColor: "var(--music)", color: "var(--bg-0)" };
+export const linkStyle: React.CSSProperties = { color: "var(--fg-1)", textDecoration: "underline", cursor: "pointer" };
+export const primaryBtn: React.CSSProperties = {};

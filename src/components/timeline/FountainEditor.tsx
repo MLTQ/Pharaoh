@@ -54,19 +54,8 @@ const STATUS_LABEL: Record<CardStatus, string> = {
 
 // ── Status helper ──────────────────────────────────────────────────────────
 
-function rowStatus(
-  row: ScriptRow | null,
-  rowIndex: number | null,
-  sceneSlug: string | null,
-  jobs: ReturnType<typeof useJobStore.getState>["jobs"],
-): CardStatus {
-  if (sceneSlug && rowIndex != null) {
-    const running = jobs.find(
-      (j) => j.scene_slug === sceneSlug && j.row_index === rowIndex &&
-             (j.status === "running" || j.status === "pending"),
-    );
-    if (running) return "generating";
-  }
+function rowStatus(row: ScriptRow | null, isGenerating: boolean): CardStatus {
+  if (isGenerating) return "generating";
   if (!row) return "draft";
   if (row.file && row.start_ms) return "placed";
   if (row.file) return "ready";
@@ -90,8 +79,13 @@ interface BlockCardProps {
 const BlockCard: React.FC<BlockCardProps> = ({
   block, row, rowIndex, sceneSlug, characters, selected, onSelect, onGenerate, onPlace,
 }) => {
-  const { jobs } = useJobStore();
-  const status = rowStatus(row, rowIndex, sceneSlug, jobs);
+  const isGenerating = useJobStore((s) =>
+    sceneSlug != null && rowIndex != null && s.jobs.some(
+      (j) => j.scene_slug === sceneSlug && j.row_index === rowIndex &&
+             (j.status === "running" || j.status === "pending"),
+    ),
+  );
+  const status = rowStatus(row, isGenerating);
   const typeColor = TYPE_COLOR[block.type] ?? "var(--fg-3)";
   const isDirection = block.type === "DIRECTION";
   const charDisplay = findCharacterByCue(characters, block.character)?.name ?? block.character;
@@ -100,22 +94,17 @@ const BlockCard: React.FC<BlockCardProps> = ({
     <div
       onClick={onSelect}
       style={{
-        margin: "0 10px 6px",
-        borderRadius: 3,
-        border: selected
-          ? `1px solid ${typeColor}`
-          : isDirection
-          ? "1px solid transparent"
-          : "1px solid var(--line-1)",
-        background: isDirection ? "transparent" : "var(--bg-2)",
+        padding: isDirection ? "6px 12px" : "10px 12px",
+        borderBottom: "1px solid var(--line-1)",
+        borderLeft: selected ? `2px solid ${typeColor}` : "2px solid transparent",
+        background: selected ? `color-mix(in oklch, ${typeColor} 5%, transparent)` : "transparent",
         cursor: "pointer",
-        transition: "border-color 0.1s",
+        transition: "background-color 0.1s",
       }}
     >
       <div style={{
         display: "flex", alignItems: "center", gap: 6,
-        padding: isDirection ? "4px 8px" : "6px 8px",
-        borderBottom: isDirection ? "none" : "1px solid var(--line-1)",
+        marginBottom: isDirection ? 2 : 6,
       }}>
         <span style={{
           fontFamily: "var(--font-mono)", fontSize: 8.5, letterSpacing: "0.08em",
@@ -129,7 +118,7 @@ const BlockCard: React.FC<BlockCardProps> = ({
 
         {!isDirection && block.character && (
           <span style={{
-            fontFamily: "var(--font-mono)", fontSize: 9, color: typeColor,
+            fontFamily: "var(--font-mono)", fontSize: 9.5, color: typeColor,
             letterSpacing: "0.04em", flexShrink: 0,
           }}>
             {charDisplay}
@@ -148,9 +137,9 @@ const BlockCard: React.FC<BlockCardProps> = ({
         )}
       </div>
 
-      <div style={{ padding: "6px 8px" }}>
+      <div>
         <div style={{
-          fontSize: 11.5,
+          fontSize: 12,
           color: block.text ? "var(--fg-1)" : "var(--fg-4)",
           lineHeight: 1.5,
           fontStyle: isDirection ? "italic" : "normal",
@@ -173,8 +162,7 @@ const BlockCard: React.FC<BlockCardProps> = ({
 
       {!isDirection && (
         <div style={{
-          display: "flex", gap: 6, padding: "6px 8px",
-          borderTop: "1px solid var(--line-1)",
+          display: "flex", gap: 6, marginTop: 8,
         }}>
           {status === "draft" || status === "generating" ? (
             <button
@@ -182,20 +170,20 @@ const BlockCard: React.FC<BlockCardProps> = ({
               onClick={(e) => { e.stopPropagation(); onGenerate(); }}
               disabled={status === "generating" || !block.text.trim()}
               style={{
-                fontSize: 9.5, padding: "2px 8px",
+                fontSize: 10.5, padding: "2px 8px",
                 background: `color-mix(in oklch, ${typeColor} 10%, transparent)`,
                 borderColor: `color-mix(in oklch, ${typeColor} 40%, transparent)`,
                 color: typeColor,
               }}
             >
-              {status === "generating" ? "generating…" : "Generate →"}
+              {status === "generating" ? "Generating…" : "Generate →"}
             </button>
           ) : status === "ready" ? (
             <button
               className="btn btn-sm"
               onClick={(e) => { e.stopPropagation(); onPlace(); }}
               style={{
-                fontSize: 9.5, padding: "2px 8px",
+                fontSize: 10.5, padding: "2px 8px",
                 background: "color-mix(in oklch, var(--st-rendered) 10%, transparent)",
                 borderColor: "color-mix(in oklch, var(--st-rendered) 40%, transparent)",
                 color: "var(--st-rendered)",
@@ -373,7 +361,7 @@ export const FountainEditor: React.FC<FountainEditorProps> = ({
 
   const handleDraftScene = async () => {
     if (!realProject) {
-      toast("warn", "Open a real project to draft");
+      toast("warn", "Open a project to draft");
       return;
     }
     const realScene: Scene | undefined = realScenes.find(
@@ -400,7 +388,7 @@ export const FountainEditor: React.FC<FountainEditorProps> = ({
       });
       // Drop existing IDs so each line is fresh; re-parse picks up new ids.
       setText(result.fountain.trim() + "\n");
-      toast("info", `Draft ready · ${result.input_tokens}→${result.output_tokens} tok · ${result.model}`);
+      toast("info", "Draft ready");
     } catch (e) {
       toast("error", `Draft failed: ${e}`);
     } finally {
@@ -457,7 +445,7 @@ export const FountainEditor: React.FC<FountainEditorProps> = ({
 
   const handleGenerate = async (block: FountainBlock, blockIdx: number) => {
     if (!sceneSlug) {
-      toast("warn", "Open a real project to generate");
+      toast("warn", "Open a project to generate");
       return;
     }
     const rowIndex = blockToRowIndex(blockIdx);
@@ -636,33 +624,31 @@ export const FountainEditor: React.FC<FountainEditorProps> = ({
           display: "flex", alignItems: "center", gap: 10,
           flexShrink: 0,
         }}>
-          <span style={{
-            fontFamily: "var(--font-mono)", fontSize: 9.5, letterSpacing: "0.08em",
-            color: "var(--fg-4)", textTransform: "uppercase",
-          }}>
+          <span
+            style={{
+              fontFamily: "var(--font-mono)", fontSize: 9.5, letterSpacing: "0.08em",
+              color: "var(--fg-4)", textTransform: "uppercase",
+            }}
+            title="CHARACTER on its own line · (parenthetical) · SFX:/MUSIC:/BED: cues · Tab cycles line type"
+          >
             Script · Fountain
-          </span>
-          <span style={{ fontSize: 10, color: "var(--fg-4)", fontStyle: "italic" }}>
-            CHARACTER on its own line · (parenthetical) · SFX:/MUSIC:/BED: cues · Tab cycles line type
           </span>
           <span style={{ flex: 1 }} />
           <button
             className="btn btn-sm"
             onClick={handleDraftScene}
             disabled={drafting || !realProject}
-            title={!realProject ? "Open a real project" : text.trim() ? "Revise scene with AI" : "Draft scene with AI"}
-            style={{ fontSize: 10 }}
+            title={!realProject ? "Open a project" : text.trim() ? "Revise scene with AI" : "Draft scene with AI"}
           >
-            {drafting ? "Drafting…" : text.trim() ? "✦ Revise scene" : "✦ Draft scene"}
+            {drafting ? "Drafting…" : text.trim() ? "Revise scene" : "Draft scene"}
           </button>
           <button
             className="btn btn-sm"
             onClick={() => handleGenerateAll(["DIALOGUE"])}
             disabled={!sceneSlug || draftCount === 0}
-            title={!sceneSlug ? "Open a real project" : "Generate all draft dialogue"}
-            style={{ fontSize: 10 }}
+            title={!sceneSlug ? "Open a project" : "Generate all draft dialogue"}
           >
-            Gen all dialogue ({blocks.filter((b, i) => b.type === "DIALOGUE" && !rows[i]?.file && b.text.trim()).length})
+            Generate dialogue ({blocks.filter((b, i) => b.type === "DIALOGUE" && !rows[i]?.file && b.text.trim()).length})
           </button>
         </div>
 
@@ -747,16 +733,14 @@ export const FountainEditor: React.FC<FountainEditorProps> = ({
           </span>
         </div>
 
-        <div style={{ flex: 1, overflowY: "auto", paddingTop: 6 }}>
+        <div style={{ flex: 1, overflowY: "auto" }}>
           {blocks.length === 0 && (
             <div style={{
               margin: "24px 16px", padding: 16,
               border: "1px dashed var(--line-2)", borderRadius: 3,
               textAlign: "center", fontSize: 11, color: "var(--fg-4)", lineHeight: 1.6,
             }}>
-              Start typing on the left.
-              <br />
-              Each dialogue / cue / direction becomes a block here.
+              Parsed cues will appear here as you write.
             </div>
           )}
 

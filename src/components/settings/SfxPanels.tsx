@@ -40,7 +40,7 @@ const WOOSH_CHECKPOINTS = [
     zip: "Woosh-Flow.zip",
     size: "1.2 GB",
     role: "optional",
-    desc: "Non-distilled generator — same quality ceiling as DFlow but more NFE steps. Use if DFlow artefacts are audible.",
+    desc: "Non-distilled generator — same quality ceiling as DFlow but more NFE steps. Use if DFlow artifacts are audible.",
   },
   {
     name: "Woosh-CLAP",
@@ -49,34 +49,12 @@ const WOOSH_CHECKPOINTS = [
     role: "optional",
     desc: "Audio-language model for CLAP scoring (ranking generated clips by prompt alignment). Not required for generation.",
   },
-  {
-    name: "TextConditionerV",
-    zip: "TextConditionerV.zip",
-    size: "1.2 GB",
-    role: "skip",
-    desc: "Text encoder for video-conditioned models (VFlow/DVFlow). Not needed if you skip video-to-audio.",
-  },
-  {
-    name: "Woosh-VFlow-8s",
-    zip: "Woosh-VFlow-8s.zip",
-    size: "1.5 GB",
-    role: "skip",
-    desc: "Video-conditioned generator (8 s). Takes a video clip as input. Not used by Pharaoh.",
-  },
-  {
-    name: "Woosh-DVFlow-8s",
-    zip: "Woosh-DVFlow-8s.zip",
-    size: "1.5 GB",
-    role: "skip",
-    desc: "Distilled video-conditioned generator (8 s). Also video-to-audio; not used by Pharaoh.",
-  },
 ];
 
 const ROLE_COLOR: Record<string, string> = {
   required:    "var(--st-rendered)",
   recommended: "var(--tts)",
   optional:    "var(--fg-3)",
-  skip:        "var(--fg-4)",
 };
 
 function WooshCheckpoints() {
@@ -99,7 +77,6 @@ function WooshCheckpoints() {
           key={c.name}
           style={{
             display: "flex", gap: 10, alignItems: "flex-start",
-            opacity: c.role === "skip" ? 0.45 : 1,
           }}
         >
           <span style={{

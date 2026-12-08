@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useMemo } from "react";
+import { Icon } from "../shared/atoms";
 import { CastMatchBanner, CastPackButtons, MergeIntoControl } from "./CastTools";
 import { PlayButton } from "../shared/PlayButton";
 import { useProjectStore } from "../../store/projectStore";
@@ -201,7 +202,7 @@ export const CharacterDesignerView: React.FC = () => {
 
   const handleRemoveCharacter = (id: string) => {
     const name = characters.find((c) => c.id === id)?.name ?? "this character";
-    if (!window.confirm(`Delete "${name}" from the cast? This keeps existing generated audio files but removes the character from project.json.`)) return;
+    if (!window.confirm(`Delete "${name}" from the cast? Existing generated audio files are kept, and the character is removed from this project.`)) return;
     removeCharacter(id);
   };
 
@@ -256,8 +257,8 @@ export const CharacterDesignerView: React.FC = () => {
     if (!char || !realProjectId || !char.library_id) return;
     if (!window.confirm(
       `Pull the library version of "${char.name}" into this project? ` +
-      `This OVERWRITES any local edits to palette refs, RVC config, ` +
-      `description, and voice settings. The character's script-row id (${char.id}) is preserved.`
+      `This overwrites local edits to palette references, voice-lock settings, ` +
+      `description, and voice settings. Assigned dialogue lines are preserved.`
     )) return;
     setPullingFromLibrary(true);
     try {
@@ -391,7 +392,7 @@ export const CharacterDesignerView: React.FC = () => {
           alignItems: "center", justifyContent: "center",
           gap: 10, color: "var(--fg-4)",
         }}>
-          <span style={{ fontSize: 28, opacity: 0.25 }}>◎</span>
+          <Icon name="person" style={{ width: 28, height: 28, opacity: 0.25 }} />
           <span style={{ fontSize: 12 }}>No characters yet</span>
           <button
             className="btn btn-primary"
@@ -438,29 +439,36 @@ export const CharacterDesignerView: React.FC = () => {
             }}>
               {deriveVoiceBadge(char).label}
             </span>
-            {char.library_id && (
+            {char.library_id && hasDrift(char) && (
               <span
-                title={hasDrift(char)
-                  ? "Library has a newer version. Use Update library to push your changes."
-                  : "Imported from library — in sync"}
+                title="Library has a newer version. Push your changes or pull the library copy below."
                 style={{
                   fontFamily: "var(--font-mono)", fontSize: 9, letterSpacing: "0.08em",
-                  color: hasDrift(char) ? "var(--st-gen)" : "var(--st-rendered)",
+                  color: "var(--st-gen)",
                   textTransform: "uppercase",
-                  background: hasDrift(char)
-                    ? "color-mix(in oklch, var(--st-gen) 12%, var(--bg-2))"
-                    : "color-mix(in oklch, var(--st-rendered) 10%, var(--bg-2))",
+                  background: "color-mix(in oklch, var(--st-gen) 12%, var(--bg-2))",
                   padding: "2px 6px", borderRadius: 3, flexShrink: 0,
                   display: "inline-flex", alignItems: "center", gap: 4,
                 }}
               >
-                {hasDrift(char) && <span style={{
+                <span style={{
                   width: 5, height: 5, borderRadius: "50%",
                   background: "var(--st-gen)",
-                }} />}
-                {hasDrift(char) ? "Drift" : "Linked"}
+                }} />
+                Drift
               </span>
             )}
+            <button
+              className="btn btn-sm btn-primary"
+              onClick={() => setView("library")}
+              title="Open this character in the Character Library to edit voice, palette, or voice lock"
+              style={{
+                background: "var(--tts)", borderColor: "var(--tts)", color: "var(--bg-1)",
+                flexShrink: 0,
+              }}
+            >
+              {char.library_id ? "Open in Library →" : "Design voice →"}
+            </button>
             <button
               className="btn btn-sm"
               onClick={handleSaveToLibrary}
@@ -567,80 +575,10 @@ export const CharacterDesignerView: React.FC = () => {
           </div>
         )}
 
-        {/* ── Character summary + Lines manifest (Pharaoh-8xu) ─────────────────
-            Cast view is now read-only. Voice design / palette / corpus / RVC
-            editing all happens in the Character Library. */}
+        {/* ── Lines manifest (Pharaoh-8xu) ─────────────────────────────────────
+            Cast view is read-only for voice setup; voice, palette, and voice-lock
+            editing all happen in the Character Library. */}
         <div style={{ flex: 1, padding: "20px 24px", overflowY: "auto" }}>
-
-          {/* Summary card */}
-          <div style={{
-            display: "flex", flexDirection: "column", gap: 10,
-            padding: "12px 14px", marginBottom: 18,
-            background: "var(--bg-1)",
-            border: "1px solid var(--line-1)", borderRadius: "var(--r)",
-          }}>
-            <div style={{ display: "flex", alignItems: "center", gap: 12, fontSize: 11 }}>
-              <span style={{
-                fontFamily: "var(--font-mono)", fontSize: 9, letterSpacing: "0.08em",
-                color: "var(--fg-4)", textTransform: "uppercase",
-              }}>Voice mode</span>
-              <span style={{ color: "var(--tts)", fontWeight: 500 }}>
-                {deriveVoiceBadge(char).label}
-              </span>
-              {char.voice_assignment.ref_audio_path ? (
-                <span style={{ color: "var(--st-rendered)", fontSize: 10 }}>✓ reference set</span>
-              ) : (
-                <span style={{ color: "var(--fg-4)", fontSize: 10 }}>no reference</span>
-              )}
-            </div>
-            {char.voice_assignment.base_voice_description && (
-              <div style={{ fontSize: 11.5, color: "var(--fg-3)", lineHeight: 1.6 }}>
-                {char.voice_assignment.base_voice_description}
-              </div>
-            )}
-            {(() => {
-              const approved = char.voice_assignment.emotional_palette.filter(
-                (e) => e.qa_status === "approved",
-              );
-              if (approved.length === 0) {
-                return (
-                  <div style={{ fontSize: 11, color: "var(--fg-4)", fontStyle: "italic" }}>
-                    No approved emotions yet — open in Library to add some.
-                  </div>
-                );
-              }
-              return (
-                <div style={{ display: "flex", flexWrap: "wrap", gap: 6 }}>
-                  {approved.map((e) => (
-                    <span
-                      key={e.emotion}
-                      style={{
-                        fontFamily: "var(--font-mono)", fontSize: 9.5, letterSpacing: "0.04em",
-                        color: "var(--st-rendered)",
-                        background: "color-mix(in oklch, var(--st-rendered) 10%, var(--bg-2))",
-                        border: "1px solid color-mix(in oklch, var(--st-rendered) 30%, var(--line-1))",
-                        padding: "2px 7px", borderRadius: 3,
-                      }}
-                    >
-                      {e.label}
-                    </span>
-                  ))}
-                </div>
-              );
-            })()}
-            <div style={{ display: "flex", gap: 8, marginTop: 4 }}>
-              <button
-                className="btn btn-sm"
-                onClick={() => setView("library")}
-                title="Open this character in the Character Library to edit voice, palette, corpus, or RVC"
-                style={{
-                  background: "var(--tts)", borderColor: "var(--tts)", color: "var(--bg-1)",
-                }}
-              >
-                {char.library_id ? "Open in Library →" : "Design voice in Library →"}
-              </button>
-            </div>
-          </div>
 
           {/* Lines manifest */}
           <div style={{ marginBottom: 8, display: "flex", alignItems: "baseline", gap: 8 }}>
@@ -660,14 +598,11 @@ export const CharacterDesignerView: React.FC = () => {
           {lines.length === 0 ? (
             <div style={{
               padding: "20px 16px", textAlign: "center",
-              border: "1px dashed var(--line-2)", borderRadius: "var(--r)",
+              border: "1px dashed var(--line-2)", borderRadius: "var(--radius)",
               color: "var(--fg-4)", fontSize: 11.5, lineHeight: 1.6,
             }}>
-              No dialogue rows reference this character. Assign lines in the
-              Scenes view — every script row whose <em>character</em> column
-              matches <strong style={{ color: "var(--fg-3)" }}>{char.name}</strong>{" "}
-              or <code style={{ fontFamily: "var(--font-mono)", color: "var(--fg-3)" }}>{char.id}</code>{" "}
-              will appear here.
+              No dialogue lines assigned to <strong style={{ color: "var(--fg-3)" }}>{char.name}</strong> yet.
+              Assign lines in the Scenes view to see them here.
             </div>
           ) : (
             <div style={{ display: "flex", flexDirection: "column", gap: 0 }}>
@@ -754,6 +689,14 @@ export const CharacterDesignerView: React.FC = () => {
             : <div style={{ color: "var(--fg-4)", fontSize: 10, marginTop: 4 }}>No reference</div>}
         </MetaSection>
 
+        {char.voice_assignment.base_voice_description && (
+          <MetaSection label="Base voice">
+            <div style={{ color: "var(--fg-3)", lineHeight: 1.5, fontSize: 10.5 }}>
+              {char.voice_assignment.base_voice_description}
+            </div>
+          </MetaSection>
+        )}
+
         {char.voice_assignment.emotional_palette.length > 0 && (
           <MetaSection label="Palette">
             <div style={{ display: "flex", flexDirection: "column", gap: 3 }}>
@@ -805,7 +748,7 @@ export const CharacterDesignerView: React.FC = () => {
             style={{
               background: "var(--bg-1)",
               border: "1px solid var(--line-2)",
-              borderRadius: "var(--r)",
+              borderRadius: "var(--radius)",
               width: 480, maxHeight: "80vh",
               boxShadow: "0 12px 40px rgba(0,0,0,0.4)",
               display: "flex", flexDirection: "column", overflow: "hidden",
@@ -838,7 +781,7 @@ export const CharacterDesignerView: React.FC = () => {
                     style={{
                       textAlign: "left", padding: "12px 14px",
                       background: "var(--bg-2)", border: "1px solid var(--line-2)",
-                      borderRadius: "var(--r)", cursor: "pointer",
+                      borderRadius: "var(--radius)", cursor: "pointer",
                       display: "flex", flexDirection: "column", gap: 4,
                     }}
                   >
@@ -857,7 +800,7 @@ export const CharacterDesignerView: React.FC = () => {
                     style={{
                       textAlign: "left", padding: "12px 14px",
                       background: "var(--bg-2)", border: "1px solid var(--line-2)",
-                      borderRadius: "var(--r)", cursor: "pointer",
+                      borderRadius: "var(--radius)", cursor: "pointer",
                       display: "flex", flexDirection: "column", gap: 4,
                     }}
                   >
@@ -874,7 +817,7 @@ export const CharacterDesignerView: React.FC = () => {
                     style={{
                       textAlign: "left", padding: "12px 14px",
                       background: "var(--bg-2)", border: "1px solid var(--line-2)",
-                      borderRadius: "var(--r)", cursor: "pointer",
+                      borderRadius: "var(--radius)", cursor: "pointer",
                       display: "flex", flexDirection: "column", gap: 4,
                     }}
                   >
@@ -899,7 +842,7 @@ export const CharacterDesignerView: React.FC = () => {
                   {!libraryLoading && librarySummaries.length === 0 && (
                     <div style={{
                       padding: "20px 14px", textAlign: "center",
-                      border: "1px dashed var(--line-2)", borderRadius: "var(--r)",
+                      border: "1px dashed var(--line-2)", borderRadius: "var(--radius)",
                       color: "var(--fg-4)", fontSize: 11.5, lineHeight: 1.6,
                     }}>
                       Library is empty. Use "Save to library" on any character
@@ -922,7 +865,7 @@ export const CharacterDesignerView: React.FC = () => {
                             width: "100%", textAlign: "left",
                             padding: "10px 12px",
                             border: "1px solid var(--line-1)",
-                            borderRadius: "var(--r)",
+                            borderRadius: "var(--radius)",
                             background: alreadyImported
                               ? "color-mix(in oklch, var(--bg-2) 60%, transparent)"
                               : "var(--bg-1)",

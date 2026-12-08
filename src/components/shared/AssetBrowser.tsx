@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useState } from "react";
-import { EmptyState, Icon, Wave, PeaksWave } from "./atoms";
+import { EmptyState, Icon, PeaksWave } from "./atoms";
 import { PlayButton } from "./PlayButton";
 import { useJobStore, takeKey } from "../../store/jobStore";
 import { useProjectStore } from "../../store/projectStore";
@@ -166,11 +166,11 @@ const TakeGroup: React.FC<TakeGroupProps> = ({ jobs, activeJobId, scriptRows, on
             title="Right-click to regenerate with same params"
           >
             <div className="swatch" />
-            <div className="wave">
+            <div className="wave" style={{ display: "flex", alignItems: "center" }}>
               {job.peaks ? (
                 <PeaksWave peaks={job.peaks} width={120} height={24} color={color} opacity={0.85} />
               ) : (
-                <Wave width={120} height={24} seed={job.id.charCodeAt(0) + job.id.charCodeAt(1)} count={28} color={color} opacity={0.7} />
+                <div style={{ width: "100%", height: 2, background: `color-mix(in oklch, ${color} 35%, var(--line-1))`, borderRadius: 1 }} />
               )}
             </div>
             <div className="meta">
@@ -259,12 +259,12 @@ const PersistentAssetRow: React.FC<PersistentAssetRowProps> = ({ asset, onUse, o
       }}
     >
       <div className="swatch" />
-      <div className="wave">
-        <Wave width={120} height={24} seed={asset.audioPath.charCodeAt(0) + asset.audioPath.length} count={28} color={color} opacity={0.7} />
+      <div className="wave" style={{ display: "flex", alignItems: "center" }}>
+        <div style={{ width: "100%", height: 2, background: `color-mix(in oklch, ${color} 35%, var(--line-1))`, borderRadius: 1 }} />
       </div>
       <div className="meta">
         <span className="name" title={asset.audioPath}>
-          {asset.active && asset.rowIndex != null ? `row ${asset.rowIndex + 1} · ` : ""}{asset.name}
+          {asset.active && asset.rowIndex != null ? `cue ${asset.rowIndex + 1} · ` : ""}{asset.name}
         </span>
         <span className="sub" title={asset.prompt || asset.model}>{sub}</span>
       </div>
@@ -312,10 +312,15 @@ const PersistentAssetRow: React.FC<PersistentAssetRowProps> = ({ asset, onUse, o
 // ── Asset browser ─────────────────────────────────────────────────────────
 
 export const AssetBrowser: React.FC<AssetBrowserProps> = ({ assets }) => {
-  const { jobs, activeTakes, setActiveTake, setQaStatus } = useJobStore();
-  const { realProjectId, activeSceneSlug } = useProjectStore();
+  const jobs = useJobStore((s) => s.jobs);
+  const activeTakes = useJobStore((s) => s.activeTakes);
+  const setActiveTake = useJobStore((s) => s.setActiveTake);
+  const setQaStatus = useJobStore((s) => s.setQaStatus);
+  const realProjectId = useProjectStore((s) => s.realProjectId);
+  const activeSceneSlug = useProjectStore((s) => s.activeSceneSlug);
   const [generatedAssets, setGeneratedAssets] = useState<GeneratedAudioAsset[]>([]);
   const [scriptRows, setScriptRows] = useState<ScriptRow[]>([]);
+  const [query, setQuery] = useState("");
 
   const refreshPersistentAssets = useCallback(() => {
     if (!realProjectId || !activeSceneSlug) {
@@ -324,7 +329,7 @@ export const AssetBrowser: React.FC<AssetBrowserProps> = ({ assets }) => {
       return;
     }
     Promise.all([
-      listGeneratedAudioAssets(realProjectId),
+      listGeneratedAudioAssets(realProjectId, activeSceneSlug),
       readScript({ projectId: realProjectId, sceneSlug: activeSceneSlug }),
     ])
       .then(([nextAssets, nextRows]) => {
@@ -468,13 +473,20 @@ export const AssetBrowser: React.FC<AssetBrowserProps> = ({ assets }) => {
   };
 
   const handlePersistentQa = (asset: PersistentAsset, status: QaJobStatus) => {
+    const prevStatus = asset.qaStatus;
+    setGeneratedAssets((prev) => prev.map((a) => (
+      a.audio_path === asset.audioPath ? { ...a, qa_status: status } : a
+    )));
     updateSidecarQa({
       audioPath: asset.audioPath,
       qaStatus: status,
       qaNotes: "",
-    })
-      .then(refreshPersistentAssets)
-      .catch((error) => pushToast({ kind: "error", title: `QA update failed: ${error}` }));
+    }).catch((error) => {
+      setGeneratedAssets((prev) => prev.map((a) => (
+        a.audio_path === asset.audioPath ? { ...a, qa_status: prevStatus } : a
+      )));
+      pushToast({ kind: "error", title: `QA update failed: ${error}` });
+    });
   };
 
   // Read the sidecar for the asset and route the user to the matching
@@ -489,88 +501,47 @@ export const AssetBrowser: React.FC<AssetBrowserProps> = ({ assets }) => {
     try {
       const meta = await readSidecar(job.output_path);
       if (!meta) {
-        pushToast({ kind: "warn", title: "No sidecar — can't regenerate with same params" });
+        pushToast({ kind: "warn", title: "Missing generation metadata — cannot regenerate with previous settings" });
         return;
       }
       const model = job.model === "post" ? "tts" : job.model;
       setRegenerate({ model, meta, source_path: job.output_path });
       setView(model);
-      pushToast({ kind: "info", title: `Regenerating with same params · ${model}` });
+      pushToast({ kind: "info", title: `Regenerating with previous settings · ${model}` });
     } catch (e) {
-      pushToast({ kind: "error", title: `Read sidecar failed: ${e}` });
+      pushToast({ kind: "error", title: `Could not read generation metadata: ${e}` });
     }
   };
 
-  function renderSection(
-    label: string,
-    eyebrow: string,
-    model: "tts" | "sfx" | "music",
-    color: string,
-    mockItems: typeof assets.dialogue,
-    seed0: number,
-    barCount: number,
-  ) {
-    const completed = completedByModel(model);
-    const groups = groupByRow(completed);
-    const persistent = persistentAssets.filter((asset) => asset.kind === model);
-    const total = mockItems.length + completed.length + persistent.length;
+  const normalizedQuery = query.trim().toLowerCase();
+  const matchesQuery = (...parts: Array<string | null | undefined>) => {
+    if (!normalizedQuery) return true;
+    return parts.some((p) => p && p.toLowerCase().includes(normalizedQuery));
+  };
 
-    return (
-      <>
-        <div className="asset-group-head">
-          <span>{label} · {total}</span>
-          <span style={{ color: "var(--fg-4)" }}>{eyebrow}</span>
-        </div>
-        {total === 0 && (
-          <EmptyState
-            icon={model === "tts" ? "mic" : model === "sfx" ? "waves" : "music"}
-            title={`No ${label.toLowerCase()} yet`}
-            body={`Generated ${label.toLowerCase()} for this scene appears here.`}
-            compact
-          />
-        )}
-        {Array.from(groups.entries()).map(([key, groupJobs]) => (
-          <TakeGroup
-            key={key}
-            jobs={groupJobs}
-            activeJobId={activeTakes[key] ?? null}
-            scriptRows={scriptRows}
-            onUse={handleUse}
-            onQa={handleQa}
-            onRegenerate={handleRegenerate}
-          />
-        ))}
-        {persistent.map((asset) => (
-          <PersistentAssetRow
-            key={asset.id}
-            asset={asset}
-            onUse={handleUsePersistent}
-            onQa={handlePersistentQa}
-          />
-        ))}
-        {mockItems.map((a, i) => (
-          <div key={a.id} className={`asset-row ${a.kind}`}>
-            <div className="swatch" />
-            <div className="wave">
-              {a.peaks ? (
-                <PeaksWave peaks={a.peaks} width={120} height={24} color={color} opacity={0.85} />
-              ) : (
-                <Wave width={120} height={24} seed={i + seed0} count={barCount} color={color} opacity={0.7} />
-              )}
-            </div>
-            <div className="meta">
-              <span className="name">{a.name}</span>
-              <span className="sub" title={a.sub}>{truncate(a.sub)}</span>
-            </div>
-            <div style={{ display: "flex", alignItems: "center", gap: 4 }}>
-              <PlayButton path={a.file_path} size={12} />
-              <span className={`badge ${a.state}`}>{a.state}</span>
-            </div>
-          </div>
-        ))}
-      </>
+  const sectionData = ([
+    { label: "Dialogue",      model: "tts" as const,   color: "var(--tts)",   mockItems: assets.dialogue },
+    { label: "Sound Effects", model: "sfx" as const,   color: "var(--sfx)",   mockItems: assets.sfx },
+    { label: "Music",         model: "music" as const, color: "var(--music)", mockItems: assets.music },
+  ]).map((sec) => {
+    const completed = completedByModel(sec.model).filter((j) =>
+      matchesQuery(j.output_path ? basename(j.output_path) : "", j.description, j.model)
     );
-  }
+    const persistent = persistentAssets.filter((asset) =>
+      asset.kind === sec.model && matchesQuery(asset.name, asset.prompt, asset.character, asset.model)
+    );
+    const mock = sec.mockItems.filter((a) => matchesQuery(a.name, a.sub, a.kind));
+    return {
+      ...sec,
+      completed,
+      groups: groupByRow(completed),
+      persistent,
+      mock,
+      total: completed.length + persistent.length + mock.length,
+    };
+  });
+
+  const totalAssets = sectionData.reduce((sum, s) => sum + s.total, 0);
 
   return (
     <div>
@@ -578,17 +549,83 @@ export const AssetBrowser: React.FC<AssetBrowserProps> = ({ assets }) => {
         padding: "10px 14px", borderBottom: "1px solid var(--line-1)",
         display: "flex", alignItems: "center", gap: 8,
       }}>
-        <Icon name="search" style={{ width: 14, height: 14, color: "var(--fg-3)" }} />
+        <Icon name="search" style={{ width: 14, height: 14, color: "var(--fg-3)", flexShrink: 0 }} />
         <input
           className="input"
+          value={query}
+          onChange={(e) => setQuery(e.target.value)}
           style={{ background: "transparent", border: "none", padding: 0, fontSize: 12 }}
           placeholder="Search assets…"
         />
+        {query && (
+          <button
+            onClick={() => setQuery("")}
+            style={{ color: "var(--fg-4)", fontSize: 13, lineHeight: 1, padding: "0 2px" }}
+            title="Clear search"
+          >×</button>
+        )}
       </div>
 
-      {renderSection("DIALOGUE", "elv·*",    "tts",   "var(--tts)",   assets.dialogue, 30, 28)}
-      {renderSection("SFX",      "sfx-v3",   "sfx",   "var(--sfx)",   assets.sfx,      60, 32)}
-      {renderSection("MUSIC",    "score-v2", "music", "var(--music)", assets.music,    90, 36)}
+      {totalAssets === 0 ? (
+        <EmptyState
+          icon={normalizedQuery ? "search" : "waves"}
+          title={normalizedQuery ? "No matching assets" : "No assets in this scene yet"}
+          body={normalizedQuery
+            ? "Try a different search term."
+            : "Generated dialogue, sound effects, and music for this scene will appear here."}
+          compact
+        />
+      ) : (
+        sectionData.map((sec) => {
+          if (sec.total === 0) return null;
+          return (
+            <React.Fragment key={sec.model}>
+              <div className="asset-group-head">
+                <span>{sec.label} · {sec.total}</span>
+              </div>
+              {Array.from(sec.groups.entries()).map(([key, groupJobs]) => (
+                <TakeGroup
+                  key={key}
+                  jobs={groupJobs}
+                  activeJobId={activeTakes[key] ?? null}
+                  scriptRows={scriptRows}
+                  onUse={handleUse}
+                  onQa={handleQa}
+                  onRegenerate={handleRegenerate}
+                />
+              ))}
+              {sec.persistent.map((asset) => (
+                <PersistentAssetRow
+                  key={asset.id}
+                  asset={asset}
+                  onUse={handleUsePersistent}
+                  onQa={handlePersistentQa}
+                />
+              ))}
+              {sec.mock.map((a) => (
+                <div key={a.id} className={`asset-row ${a.kind}`}>
+                  <div className="swatch" />
+                  <div className="wave" style={{ display: "flex", alignItems: "center" }}>
+                    {a.peaks ? (
+                      <PeaksWave peaks={a.peaks} width={120} height={24} color={sec.color} opacity={0.85} />
+                    ) : (
+                      <div style={{ width: "100%", height: 2, background: `color-mix(in oklch, ${sec.color} 35%, var(--line-1))`, borderRadius: 1 }} />
+                    )}
+                  </div>
+                  <div className="meta">
+                    <span className="name">{a.name}</span>
+                    <span className="sub" title={a.sub}>{truncate(a.sub)}</span>
+                  </div>
+                  <div style={{ display: "flex", alignItems: "center", gap: 4 }}>
+                    <PlayButton path={a.file_path} size={12} />
+                    <span className={`badge ${a.state}`}>{a.state}</span>
+                  </div>
+                </div>
+              ))}
+            </React.Fragment>
+          );
+        })
+      )}
     </div>
   );
 };

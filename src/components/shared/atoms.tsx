@@ -74,28 +74,24 @@ export const Wave: React.FC<WaveProps> = ({
   count = 60,
   opacity = 0.85,
 }) => {
+  if (count <= 0) return null;
   const rng = (i: number) => {
     const x = Math.sin((seed * 9301 + i * 49297) % 233280) * 43758;
     return Math.abs(x - Math.floor(x));
   };
 
   const bw = width / count;
-  const bars = Array.from({ length: count }, (_, i) => {
+  const w = +(bw * 0.55).toFixed(2);
+  const parts: string[] = new Array(count);
+  for (let i = 0; i < count; i++) {
     const env = Math.sin((i / count) * Math.PI) * 0.6 + 0.4;
     const r = (rng(i) * 0.7 + 0.3) * env;
     const h = Math.max(1, r * height);
-    return (
-      <rect
-        key={i}
-        x={i * bw + bw * 0.2}
-        y={(height - h) / 2}
-        width={bw * 0.55}
-        height={h}
-        fill={color}
-        opacity={opacity}
-      />
-    );
-  });
+    const x = +(i * bw + bw * 0.2).toFixed(2);
+    const y = +((height - h) / 2).toFixed(2);
+    const hh = +h.toFixed(2);
+    parts[i] = `M${x} ${y}h${w}v${hh}h${-w}Z`;
+  }
 
   return (
     <svg
@@ -104,7 +100,7 @@ export const Wave: React.FC<WaveProps> = ({
       viewBox={`0 0 ${width} ${height}`}
       preserveAspectRatio="none"
     >
-      {bars}
+      <path d={parts.join("")} fill={color} opacity={opacity} />
     </svg>
   );
 };
@@ -125,22 +121,18 @@ export const PeaksWave: React.FC<PeaksWaveProps> = ({
   const count = peaks.length;
   if (count === 0) return null;
   const bw = width / count;
+  const w = +(bw * 0.55).toFixed(2);
+  const parts: string[] = new Array(count);
+  for (let i = 0; i < count; i++) {
+    const h = Math.max(1, peaks[i] * height);
+    const x = +(i * bw + bw * 0.2).toFixed(2);
+    const y = +((height - h) / 2).toFixed(2);
+    const hh = +h.toFixed(2);
+    parts[i] = `M${x} ${y}h${w}v${hh}h${-w}Z`;
+  }
   return (
     <svg width="100%" height={height} viewBox={`0 0 ${width} ${height}`} preserveAspectRatio="none">
-      {peaks.map((p, i) => {
-        const h = Math.max(1, p * height);
-        return (
-          <rect
-            key={i}
-            x={i * bw + bw * 0.2}
-            y={(height - h) / 2}
-            width={bw * 0.55}
-            height={h}
-            fill={color}
-            opacity={opacity}
-          />
-        );
-      })}
+      <path d={parts.join("")} fill={color} opacity={opacity} />
     </svg>
   );
 };

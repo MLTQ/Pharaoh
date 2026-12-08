@@ -1,9 +1,9 @@
 import React, { useCallback, useEffect, useState } from "react";
 import { listSeriesSoundTakes } from "../../lib/tauriCommands";
-import { cueEngine, generateSeriesSound, seriesSoundSlug } from "../../lib/seriesSound";
+import { generateSeriesSound, seriesSoundSlug } from "../../lib/seriesSound";
 import { reportError } from "../../lib/errors";
-import { useAudioStore } from "../../store/audioStore";
 import { useJobStore } from "../../store/jobStore";
+import { PlayButton } from "../shared/PlayButton";
 import type { Series, SoundCue, SoundTake } from "../../lib/types";
 import { Empty, Field, SectionTitle, TwoCol, monoMeta, primaryBtn, uniqueSlug } from "./seriesUi";
 
@@ -76,7 +76,6 @@ const CueCard: React.FC<{
   const slug = seriesSoundSlug(seriesId, cue.id);
   const running = useJobStore((s) => s.jobs.filter((j) => j.scene_slug === slug && (j.status === "running" || j.status === "pending")).length);
   const finished = useJobStore((s) => s.jobs.filter((j) => j.scene_slug === slug && j.status === "complete").length);
-  const { playing, toggle } = useAudioStore();
 
   const refresh = useCallback(() => {
     listSeriesSoundTakes(seriesId, cue.id).then(setTakes).catch(() => setTakes([]));
@@ -89,7 +88,7 @@ const CueCard: React.FC<{
   };
 
   return (
-    <div style={{ padding: 16, border: `1px solid ${cue.file ? "var(--music)" : "var(--line-1)"}`, borderRadius: 4, background: "var(--bg-2)", marginBottom: 12 }}>
+    <div style={{ padding: "16px 0", borderBottom: "1px solid var(--line-1)" }}>
       <TwoCol min={160}>
         <Field label="Label"><input className="input" value={cue.label} onChange={(e) => onChange({ label: e.target.value })} /></Field>
         <Field label="Tag" hint={takes.length ? "Locked." : "#tag in scripts."}>
@@ -110,7 +109,7 @@ const CueCard: React.FC<{
         </Field>
       </TwoCol>
       <div style={{ display: "grid", gap: 10, marginTop: 10 }}>
-        <Field label="Prompt" hint={cueEngine(cue) === "music" ? "Music server." : "SFX server."}>
+        <Field label="Prompt">
           <input className="input" value={cue.prompt} onChange={(e) => onChange({ prompt: e.target.value })} />
         </Field>
         <Field label="When to use it">
@@ -129,13 +128,17 @@ const CueCard: React.FC<{
           {takes.map((t, i) => {
             const approved = cue.file === t.path;
             return (
-              <div key={t.path} style={{ display: "flex", gap: 10, alignItems: "center", padding: "6px 10px", borderRadius: 3, background: approved ? "color-mix(in oklch, var(--music) 10%, var(--bg-1))" : "var(--bg-1)" }}>
-                <button className="btn btn-sm" onClick={() => toggle(t.path)}>{playing === t.path ? "■" : "▶"}</button>
+              <div key={t.path} style={{
+                display: "flex", gap: 10, alignItems: "center", padding: "6px 10px",
+                borderLeft: `2px solid ${approved ? "var(--st-rendered)" : "transparent"}`,
+                background: approved ? "var(--bg-2)" : "var(--bg-1)",
+              }}>
+                <PlayButton path={t.path} size={12} />
                 <span style={{ fontSize: 12, color: "var(--fg-1)" }}>Take {takes.length - i}</span>
                 <span style={monoMeta}>{t.duration_ms != null ? `${(t.duration_ms / 1000).toFixed(1)} s` : ""}</span>
-                <button className="btn btn-sm" style={{ marginLeft: "auto", ...(approved ? { borderColor: "var(--music)", color: "var(--music)" } : {}) }}
+                <button className="btn btn-sm" style={{ marginLeft: "auto", ...(approved ? { borderColor: "var(--st-rendered)", color: "var(--st-rendered)" } : {}) }}
                   onClick={() => onChange({ file: approved ? null : t.path })}>
-                  {approved ? "✓ Approved" : "Approve"}
+                  {approved ? "Approved" : "Approve"}
                 </button>
               </div>
             );

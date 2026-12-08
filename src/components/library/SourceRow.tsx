@@ -30,14 +30,14 @@ export const SourceRow: React.FC<{
       background: isGold
         ? "color-mix(in oklch, var(--tts) 10%, var(--bg-1))"
         : "var(--bg-1)",
-      borderRadius: "var(--r)",
+      borderRadius: "var(--radius)",
     }}>
       <button
         onClick={derivedConcat ? undefined : onPickGold}
         disabled={disabled || derivedConcat}
         title={derivedConcat
-          ? "Currently using a concat-derived file as gold. Pick a source below to revert."
-          : isGold ? "This is the gold reference" : "Use this take as the gold reference for cloning"}
+          ? "Currently using a combined take as the primary reference. Pick a source below to switch."
+          : isGold ? "Primary reference" : "Set as the primary reference for voice cloning"}
         style={{
           width: 14, height: 14, borderRadius: "50%",
           border: `2px solid ${isGold ? "var(--tts)" : "var(--line-2)"}`,
@@ -60,14 +60,14 @@ export const SourceRow: React.FC<{
             border: "1px solid color-mix(in oklch, var(--tts) 40%, var(--line-1))",
             background: "color-mix(in oklch, var(--tts) 8%, transparent)",
             padding: "0 5px", borderRadius: 3, flexShrink: 0,
-          }}>concat</span>
+          }}>combined</span>
         )}
       </span>
       <button
         className="btn btn-sm"
         onClick={onRemove}
         disabled={disabled}
-        title={derivedConcat ? "Drop the concat and pick a source as gold" : "Remove this source"}
+        title={derivedConcat ? "Remove combined reference and revert to an individual take" : "Remove this source"}
         style={{ color: "var(--sfx)", padding: "1px 6px", fontSize: 11 }}
       >×</button>
     </div>

@@ -1,4 +1,5 @@
 import React, { useState, useEffect } from "react";
+import { Icon } from "../shared/atoms";
 import { listProjects, createProject, getProjectsDir, listScenes, listSeries } from "../../lib/tauriCommands";
 import { RebuildWizard } from "./RebuildWizard";
 import { SeriesColumn } from "./SeriesColumn";
@@ -221,12 +222,6 @@ export const ProjectLauncherView: React.FC<{ onOpenSettings?: () => void }> = ({
 
         {/* Logo / wordmark */}
         <div style={{ marginBottom: 32, textAlign: "center" }}>
-          <div style={{
-            fontFamily: "var(--font-mono)", fontSize: 11, letterSpacing: "0.2em",
-            color: "var(--tts)", textTransform: "uppercase", marginBottom: 6,
-          }}>
-            PHARAOH
-          </div>
           <div style={{ fontWeight: 600, fontSize: 28, color: "var(--fg-0)", letterSpacing: "-0.02em" }}>
             Audio Drama Suite
           </div>
@@ -286,7 +281,8 @@ export const ProjectLauncherView: React.FC<{ onOpenSettings?: () => void }> = ({
                 title="Turn a finished audio drama back into a project: scenes, script, characters, voices, sounds"
                 style={{ fontSize: 12 }}
               >
-                ⤓ Rebuild from a recording
+                <Icon name="download" style={{ width: 14, height: 14 }} />
+                Rebuild from a recording
               </button>
               <button
                 className="btn btn-primary"
@@ -343,9 +339,10 @@ export const ProjectLauncherView: React.FC<{ onOpenSettings?: () => void }> = ({
           <button
             className="btn btn-sm"
             onClick={onOpenSettings ?? (() => setView("settings"))}
-            style={{ fontSize: 10.5, color: "var(--fg-4)" }}
+            style={{ color: "var(--fg-4)" }}
           >
-            ⚙ Settings
+            <Icon name="settings" style={{ width: 13, height: 13 }} />
+            Settings
           </button>
         </div>
 

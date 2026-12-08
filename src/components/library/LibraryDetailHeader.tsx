@@ -53,18 +53,12 @@ export const LibraryDetailHeader: React.FC<{
           fontSize: 20, fontWeight: 600, color: "var(--fg-1)", flex: 1,
         }}
       />
-      <span style={{
-        fontFamily: "var(--font-mono)", fontSize: 9, letterSpacing: "0.08em",
-        color: "var(--tts)", textTransform: "uppercase",
-        background: "color-mix(in oklch, var(--tts) 12%, var(--bg-2))",
-        padding: "2px 6px", borderRadius: 3, flexShrink: 0,
-      }}>Library</span>
       <button
-        className="btn btn-sm btn-primary"
+        className={dirty ? "btn btn-sm btn-primary" : "btn btn-sm"}
         style={{
-          background: dirty ? "var(--tts)" : "var(--bg-2)",
-          borderColor: dirty ? "var(--tts)" : "var(--line-2)",
-          color: dirty ? "var(--bg-1)" : "var(--fg-3)",
+          background: dirty ? "var(--tts)" : "transparent",
+          borderColor: dirty ? "var(--tts)" : "var(--line-1)",
+          color: dirty ? "var(--bg-1)" : "var(--fg-4)",
           opacity: saving ? 0.5 : 1,
         }}
         onClick={onSave}

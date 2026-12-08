@@ -1,7 +1,5 @@
-import React, { useState, useEffect } from "react";
-import { invoke } from "../../lib/transport";
+import React, { useState } from "react";
 import { useModelStore } from "../../store/modelStore";
-import type { AppConfig } from "../../lib/types";
 
 const TTS_VARIANTS = [
   { id: "CustomVoice-1.7B", desc: "9 preset voices + instruction control" },
@@ -36,13 +34,6 @@ const DISSECT_MODELS = [
   { key: "tagger",    name: "AST (AudioSet)",         role: "labels sound effects, ambience and music" },
 ];
 
-const START_CMD: Record<CardKind, string> = {
-  tts: "./inference/start_servers.sh   # Breeze TTS 2 when installed (./inference/setup.sh breeze), else Qwen3-TTS",
-  sfx: "python inference/sfx_server.py",
-  music: "./inference/start_servers.sh   # YuE2 when installed (./inference/setup.sh yue2, NVIDIA), else ACE-Step",
-  dissect: "inference/.venv-dissect/bin/python inference/dissect_server.py",
-};
-
 const STATUS_COLOR: Record<string, string> = {
   online:  "var(--st-rendered)",
   offline: "var(--sfx)",
@@ -58,15 +49,7 @@ export const ModelsView: React.FC = () => {
 
   const [ttsVariant, setTtsVariant] = useState("CustomVoice-1.7B");
   const [sfxVariant, setSfxVariant] = useState("Woosh-DFlow");
-  const [wooshDir, setWooshDir] = useState("");
   const [busy, setBusy] = useState<Record<string, boolean>>({});
-
-  useEffect(() => {
-    invoke<AppConfig>("get_app_config").then((cfg) => {
-      setWooshDir(cfg.woosh_dir ?? "");
-    }).catch(() => {});
-  }, []);
-
 
   const doLoad = async (kind: CardKind, variant?: string) => {
     setBusy((b) => ({ ...b, [kind]: true }));
@@ -83,17 +66,15 @@ export const ModelsView: React.FC = () => {
   };
 
   return (
-    <div className="panel-view" style={{ overflowY: "auto" }}>
+    <div className="panel-view" style={{ overflowY: "auto", gridTemplateColumns: "minmax(0, 1fr)" }}>
       <div style={{ maxWidth: 700, padding: "28px 32px" }}>
-        <div style={{ marginBottom: 28 }}>
-          <div className="eyebrow" style={{ marginBottom: 4 }}>Pharaoh</div>
-          <h1 style={{ fontSize: 22, fontWeight: 600, margin: 0, lineHeight: 1.2 }}>Models</h1>
-          <div style={{ fontSize: 12, color: "var(--fg-3)", marginTop: 6 }}>
-            Load and unload inference models on demand. Pharaoh keeps a model loaded until you load another.
+        <div style={{ marginBottom: 24, display: "flex", alignItems: "flex-end", justifyContent: "space-between", gap: 16 }}>
+          <div>
+            <h1 style={{ fontSize: 22, fontWeight: 600, margin: 0, lineHeight: 1.2 }}>Models</h1>
+            <div style={{ fontSize: 12, color: "var(--fg-3)", marginTop: 6 }}>
+              Load and unload inference models on demand.
+            </div>
           </div>
-        </div>
-
-        <div style={{ display: "flex", justifyContent: "flex-end", marginBottom: 16 }}>
           <button className="btn btn-sm" onClick={() => { pollHealth(); }} style={{ fontSize: 10.5 }}>
             Refresh status
           </button>
@@ -105,6 +86,35 @@ export const ModelsView: React.FC = () => {
           const isBusy = !!busy[s.kind];
           const isLoaded = h?.model_loaded ?? false;
           const progress = progressMap[s.kind];
+          const isBreeze = s.kind === "tts" && h?.engine === "breeze";
+          const isMoss = s.kind === "sfx" && h?.engine === "moss";
+          const isYue2 = s.kind === "music" && h?.engine === "yue2";
+
+          const title = isBreeze
+            ? "Breeze TTS 2"
+            : s.kind === "tts"
+            ? "Qwen3-TTS"
+            : isMoss
+            ? "MOSS-SoundEffect v2"
+            : isYue2
+            ? "YuE2 (3B)"
+            : s.label;
+
+          const statusSummary = status === "loading"
+            ? "Loading weights…"
+            : status === "online"
+            ? isLoaded
+              ? `Loaded${h?.model_variant ? ` · ${h.model_variant}` : ""}${h?.vram_mb ? ` · ${h.vram_mb} MB` : ""}`
+              : "Standby"
+            : status === "offline"
+            ? "Offline"
+            : "Checking…";
+
+          const loadVariant = s.kind === "tts" && !isBreeze
+            ? ttsVariant
+            : s.kind === "sfx" && !isMoss
+            ? sfxVariant
+            : undefined;
 
           return (
             <div
@@ -112,7 +122,7 @@ export const ModelsView: React.FC = () => {
               style={{
                 border: "1px solid var(--line-1)",
                 background: "var(--bg-1)",
-                borderRadius: 3,
+                borderRadius: "var(--radius)",
                 marginBottom: 14,
                 overflow: "hidden",
               }}
@@ -126,45 +136,23 @@ export const ModelsView: React.FC = () => {
                 <span style={{
                   width: 8, height: 8, borderRadius: "50%",
                   background: STATUS_COLOR[status] ?? "var(--fg-4)",
-                  boxShadow: status === "online" ? `0 0 5px ${STATUS_COLOR[status]}` : "none",
                   flexShrink: 0,
                 }} />
-                <span style={{ fontWeight: 600, fontSize: 13 }}>
-                  {s.kind === "tts" && (h as { engine?: string } | null)?.engine === "breeze" ? "Breeze TTS 2"
-                    : s.kind === "tts" ? "Qwen3-TTS (fallback)"
-                    : s.kind === "music" && (h as { engine?: string } | null)?.engine === "yue2" ? "YuE2 (3B)"
-                    : s.label}
-                </span>
+                <span style={{ fontWeight: 600, fontSize: 13 }}>{title}</span>
                 <span style={{
-                  fontFamily: "var(--font-mono)", fontSize: 9.5, color: "var(--fg-3)", marginLeft: 2,
+                  fontFamily: "var(--font-mono)", fontSize: 9.5, color: "var(--fg-4)", marginLeft: 2,
                 }}>:{s.port}</span>
                 <span style={{ flex: 1 }} />
                 <span style={{
-                  fontFamily: "var(--font-mono)", fontSize: 9.5,
-                  color: STATUS_COLOR[status] ?? "var(--fg-4)",
-                  letterSpacing: "0.06em", textTransform: "uppercase",
-                }}>{status}</span>
+                  fontFamily: "var(--font-mono)", fontSize: 10,
+                  color: status === "online" && !isLoaded ? "var(--fg-3)" : (STATUS_COLOR[status] ?? "var(--fg-4)"),
+                }}>
+                  {statusSummary}
+                </span>
               </div>
 
               {/* Body */}
               <div style={{ padding: "14px 16px", display: "flex", flexDirection: "column", gap: 12 }}>
-                {/* Model state */}
-                <div style={{ display: "flex", gap: 16, alignItems: "center" }}>
-                  <div style={{ flex: 1 }}>
-                    <div style={{
-                      fontFamily: "var(--font-mono)", fontSize: 9.5, letterSpacing: "0.07em",
-                      color: "var(--fg-4)", textTransform: "uppercase", marginBottom: 3,
-                    }}>Status</div>
-                    <div style={{ fontSize: 12, color: isLoaded ? "var(--st-rendered)" : "var(--fg-3)" }}>
-                      {status === "loading"
-                        ? "Loading weights…"
-                        : isLoaded
-                          ? `Loaded${h?.model_variant ? ` · ${h.model_variant}` : ""}${h?.vram_mb ? ` · ${h.vram_mb} MB VRAM` : ""}`
-                          : "Not loaded"}
-                    </div>
-                  </div>
-                </div>
-
                 {/* Progress bar — visible while loading */}
                 {status === "loading" && (
                   <div style={{ height: 3, background: "var(--bg-0)", borderRadius: 2, overflow: "hidden" }}>
@@ -178,13 +166,10 @@ export const ModelsView: React.FC = () => {
                   </div>
                 )}
 
-                {/* SFX variant picker */}
-                {s.kind === "sfx" && (
+                {/* SFX variant picker — only for Woosh / AudioLDM */}
+                {s.kind === "sfx" && !isMoss && (
                   <div>
-                    <div style={{
-                      fontFamily: "var(--font-mono)", fontSize: 9.5, letterSpacing: "0.07em",
-                      color: "var(--fg-4)", textTransform: "uppercase", marginBottom: 4,
-                    }}>Variant</div>
+                    <div className="field-label" style={{ marginBottom: 4 }}>Variant</div>
                     <select
                       className="select"
                       value={sfxVariant}
@@ -197,13 +182,13 @@ export const ModelsView: React.FC = () => {
                     </select>
                     {h?.audioldm_error && !h.audioldm_ready && (
                       <div style={{ color: "var(--fg-4)", fontSize: 10.5, marginTop: 5 }}>
-                        AudioLDM optional deps not ready.
+                        AudioLDM optional dependencies are not installed.
                       </div>
                     )}
                   </div>
                 )}
 
-                {/* Dissect: four models behind one Load */}
+                {/* Dissect: five models behind one Load */}
                 {s.kind === "dissect" && (
                   <div>
                     {DISSECT_MODELS.map((m) => {
@@ -221,23 +206,19 @@ export const ModelsView: React.FC = () => {
                     })}
                     {h?.stub && (
                       <div style={{ color: "var(--tts)", fontSize: 10.5, marginTop: 6 }}>
-                        Stub mode{h.stub_reason ? ` — ${h.stub_reason}` : ""}. Imports produce placeholder speakers.
-                        Install with <code style={{ fontFamily: "var(--font-mono)" }}>./inference/setup.sh dissect</code> on the GPU host (Linux + NVIDIA).
+                        Stub mode{h.stub_reason ? ` — ${h.stub_reason}` : ""}. Imports produce placeholder speakers until Dissect is installed in Settings.
                       </div>
                     )}
                     <div style={{ color: "var(--fg-4)", fontSize: 10.5, marginTop: 6 }}>
-                      Imports voices from existing recordings (Library → From audio…). Loads on first import if you skip this; ~5.5 GB VRAM.
+                      Loads automatically on first import if skipped (~5.5 GB VRAM).
                     </div>
                   </div>
                 )}
 
-                {/* TTS variant picker */}
-                {s.kind === "tts" && (
+                {/* TTS variant picker — only for Qwen3-TTS */}
+                {s.kind === "tts" && !isBreeze && (
                   <div>
-                    <div style={{
-                      fontFamily: "var(--font-mono)", fontSize: 9.5, letterSpacing: "0.07em",
-                      color: "var(--fg-4)", textTransform: "uppercase", marginBottom: 4,
-                    }}>Variant</div>
+                    <div className="field-label" style={{ marginBottom: 4 }}>Variant</div>
                     <select
                       className="select"
                       value={ttsVariant}
@@ -252,11 +233,11 @@ export const ModelsView: React.FC = () => {
                 )}
 
                 {/* Actions */}
-                <div style={{ display: "flex", gap: 8 }}>
+                <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
                   <button
                     className="btn"
                     disabled={isBusy || status === "offline"}
-                    onClick={() => doLoad(s.kind, s.kind === "tts" ? ttsVariant : s.kind === "sfx" ? sfxVariant : undefined)}
+                    onClick={() => doLoad(s.kind, loadVariant)}
                     style={{
                       borderColor: s.color, color: s.color,
                       background: `color-mix(in oklch, ${s.color} 10%, transparent)`,
@@ -273,18 +254,12 @@ export const ModelsView: React.FC = () => {
                       Unload
                     </button>
                   )}
+                  {status === "offline" && (
+                    <span style={{ fontSize: 11, color: "var(--fg-4)" }}>
+                      Server offline — check Settings to configure or start inference servers.
+                    </span>
+                  )}
                 </div>
-
-                {status === "offline" && (
-                  <div style={{ fontSize: 11, color: "var(--fg-4)", fontStyle: "italic" }}>
-                    Server offline — start it with:{" "}
-                    <code style={{ fontFamily: "var(--font-mono)", fontSize: 10.5, fontStyle: "normal" }}>
-                      {s.kind === "sfx" && wooshDir
-                        ? `PHARAOH_WOOSH_DIR="${wooshDir}" python inference/sfx_server.py`
-                        : START_CMD[s.kind]}
-                    </code>
-                  </div>
-                )}
               </div>
             </div>
           );

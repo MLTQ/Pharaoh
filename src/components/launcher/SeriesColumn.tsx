@@ -27,8 +27,8 @@ const NewSeriesForm: React.FC<{ onCreated: (s: Series) => void; onCancel: () => 
   return (
     <div style={{
       padding: "24px", borderRadius: 4, marginBottom: 20,
-      border: "1px solid var(--music)",
-      background: "color-mix(in oklch, var(--music) 5%, var(--bg-2))",
+      border: "1px solid var(--line-2)",
+      background: "var(--bg-2)",
     }}>
       <div style={{ fontWeight: 600, fontSize: 14, color: "var(--fg-0)", marginBottom: 16 }}>New series</div>
       <div style={{ marginBottom: 12 }}>
@@ -52,10 +52,7 @@ const NewSeriesForm: React.FC<{ onCreated: (s: Series) => void; onCancel: () => 
       </div>
       {err && <div style={{ fontSize: 11, color: "var(--sfx)", marginBottom: 10 }}>{err}</div>}
       <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
-        <button
-          className="btn btn-primary" onClick={handleCreate} disabled={busy}
-          style={{ background: "var(--music)", borderColor: "var(--music)", color: "var(--bg-0)" }}
-        >
+        <button className="btn btn-primary" onClick={handleCreate} disabled={busy}>
           {busy ? "Creating…" : "Create series"}
         </button>
         <button className="btn" onClick={onCancel}>Cancel</button>
@@ -74,8 +71,8 @@ const SeriesCard: React.FC<{ series: Series; episodes: number; onOpen: () => voi
       transition: "border-color 0.1s, background 0.1s",
     }}
     onMouseEnter={(e) => {
-      e.currentTarget.style.borderColor = "var(--music)";
-      e.currentTarget.style.background = "color-mix(in oklch, var(--music) 4%, var(--bg-2))";
+      e.currentTarget.style.borderColor = "var(--line-3)";
+      e.currentTarget.style.background = "var(--bg-3)";
     }}
     onMouseLeave={(e) => {
       e.currentTarget.style.borderColor = "var(--line-1)";
@@ -109,10 +106,7 @@ export const SeriesColumn: React.FC<{ series: Series[]; projects: Project[]; loa
       <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: 12, minHeight: 28 }}>
         <span style={headerStyle}>{loading ? "Loading…" : `Series · ${series.length}`}</span>
         {!showNew && (
-          <button
-            className="btn btn-primary" onClick={() => setShowNew(true)}
-            style={{ background: "var(--music)", borderColor: "var(--music)", color: "var(--bg-0)", fontSize: 12 }}
-          >
+          <button className="btn btn-primary" onClick={() => setShowNew(true)}>
             + New series
           </button>
         )}

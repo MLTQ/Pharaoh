@@ -144,10 +144,8 @@ export const RebuildWizard: React.FC<{ onClose: () => void }> = ({ onClose }) =>
           <span style={{ flex: 1 }} />
           <button className="btn btn-sm" onClick={onClose} style={{ fontSize: 13, lineHeight: 1 }}>×</button>
         </div>
-        <div style={{ fontSize: 12, color: "var(--fg-3)", lineHeight: 1.6, marginBottom: 14 }}>
-          Turns a finished audio drama back into a Pharaoh project: scenes from its chapters, a script with
-          every line, characters with their voices, its sound effects and music, and the rest as beds so it
-          renders back to the original. Then change whatever you like and render it out again.
+        <div style={{ fontSize: 12, color: "var(--fg-3)", lineHeight: 1.55, marginBottom: 14 }}>
+          Extract scenes, script cues, cast voices, and sound beds from an existing recording.
         </div>
 
         {err && <div style={{ ...box, borderColor: "var(--sfx)", color: "var(--sfx)", fontSize: 11.5, whiteSpace: "pre-wrap" }}>{err}</div>}
@@ -169,8 +167,8 @@ export const RebuildWizard: React.FC<{ onClose: () => void }> = ({ onClose }) =>
               </button>
             )}
             {!job?.done && (
-              <div style={{ fontSize: 10.5, color: "var(--fg-4)", marginTop: 8 }}>
-                It keeps going if you close this — it's in the job queue, and a toast opens the project when it's done.
+              <div style={{ fontSize: 11, color: "var(--fg-4)", marginTop: 8 }}>
+                Continues in the background if you close this window.
               </div>
             )}
           </div>
@@ -240,7 +238,7 @@ export const RebuildWizard: React.FC<{ onClose: () => void }> = ({ onClose }) =>
 
                 <label style={{ display: "flex", gap: 6, alignItems: "center", fontSize: 11.5, color: "var(--fg-2)", marginBottom: 4 }}>
                   <input type="checkbox" checked={sounds} onChange={(e) => setSounds(e.target.checked)} />
-                  Itemise sound effects, ambience and music as their own rows
+                  Separate sound effects, ambience and music into their own cues
                 </label>
                 <label style={{ display: "flex", gap: 6, alignItems: "center", fontSize: 11.5, color: "var(--fg-2)", marginBottom: 10 }}>
                   <input type="checkbox" checked={remainders} onChange={(e) => setRemainders(e.target.checked)} />
@@ -250,7 +248,7 @@ export const RebuildWizard: React.FC<{ onClose: () => void }> = ({ onClose }) =>
                 {plan && (
                   <>
                     <div style={{ fontFamily: "var(--font-mono)", fontSize: 10.5, color: "var(--fg-3)", marginBottom: 8 }}>
-                      {plan.scenes.length} scenes · {plan.rows} script rows · {plan.characters.length} characters · {fmt(plan.duration_s)}
+                      {plan.scenes.length} scenes · {plan.rows} cues · {plan.characters.length} characters · {fmt(plan.duration_s)}
                       {" "}· about {gb(plan.est_bytes)} on disk
                       {plan.free_bytes !== null && <> of {gb(plan.free_bytes)} free</>}
                     </div>

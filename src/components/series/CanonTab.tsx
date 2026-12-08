@@ -38,7 +38,7 @@ export const CanonTab: React.FC<{ series: Series }> = ({ series }) => {
       {canon.length === 0 ? (
         <Empty>No canon.</Empty>
       ) : [...canon].map((c, i) => ({ c, i })).reverse().map(({ c, i }) => (
-        <div key={c.episode_id || i} style={{ padding: 14, border: "1px solid var(--line-1)", borderRadius: 4, background: "var(--bg-2)", marginBottom: 10 }}>
+        <div key={c.episode_id || i} style={{ padding: "16px 0", borderBottom: "1px solid var(--line-1)" }}>
           <div style={{ display: "flex", alignItems: "baseline", gap: 10, marginBottom: 8 }}>
             <span style={{ fontWeight: 600, fontSize: 13.5, color: "var(--fg-0)" }}>{c.episode_title || "Episode"}</span>
             <button className="btn btn-sm" style={{ marginLeft: "auto", color: "var(--sfx)" }}

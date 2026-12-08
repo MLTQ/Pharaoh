@@ -206,7 +206,7 @@ export const RecordTakePanel: React.FC<RecordTakePanelProps> = ({
     <div style={{
       padding: "12px 14px",
       border: "1px solid color-mix(in oklch, var(--sfx) 50%, var(--line-1))",
-      borderRadius: "var(--r)",
+      borderRadius: "var(--radius)",
       background: "color-mix(in oklch, var(--sfx) 4%, var(--bg-1))",
       display: "flex",
       flexDirection: "column",
@@ -225,7 +225,7 @@ export const RecordTakePanel: React.FC<RecordTakePanelProps> = ({
           fontFamily: "var(--font-mono)", fontSize: 9, letterSpacing: "0.14em",
           textTransform: "uppercase", color: "var(--fg-3)",
         }}>
-          {isRecording ? `Recording · ${fmtElapsed(elapsed)}` : isStopping ? "Finalising…" : "Record Take"}
+          {isRecording ? `Recording · ${fmtElapsed(elapsed)}` : isStopping ? "Finalizing…" : "Record Take"}
         </span>
         <div style={{ flex: 1 }} />
         <button
@@ -338,13 +338,13 @@ export const RecordTakePanel: React.FC<RecordTakePanelProps> = ({
           {/* Warning if signal not detected */}
           {peakDb < -50 && (
             <div style={{ fontSize: 10, color: "var(--fg-4)", fontStyle: "italic" }}>
-              No signal detected — check UA Console input levels and phantom power
+              No signal detected — check your input device levels and phantom power
             </div>
           )}
           {/* Clipping warning */}
           {peakDb > -1 && (
             <div style={{ fontSize: 10, color: "oklch(0.65 0.18 25)" }}>
-              ⚠ Clipping — reduce preamp gain in UA Console
+              Clipping — lower your input gain
             </div>
           )}
         </div>
@@ -355,7 +355,7 @@ export const RecordTakePanel: React.FC<RecordTakePanelProps> = ({
         <div style={{
           fontSize: 11, color: "oklch(0.65 0.18 25)",
           padding: "6px 8px", background: "oklch(0.65 0.18 25 / 0.08)",
-          borderRadius: "var(--r)", border: "1px solid oklch(0.65 0.18 25 / 0.3)",
+          borderRadius: "var(--radius)", border: "1px solid oklch(0.65 0.18 25 / 0.3)",
         }}>
           {error}
         </div>
@@ -364,7 +364,7 @@ export const RecordTakePanel: React.FC<RecordTakePanelProps> = ({
       {/* Sample rate mismatch hint */}
       {sampleRate !== 48000 && !isRecording && (
         <div style={{ fontSize: 10, color: "var(--fg-4)", fontStyle: "italic" }}>
-          {sampleRate} Hz will be resampled to 48 kHz for the pipeline
+          Audio will be resampled to 48 kHz.
         </div>
       )}
 
@@ -408,7 +408,7 @@ export const RecordTakePanel: React.FC<RecordTakePanelProps> = ({
           </button>
         )}
         {isStopping && (
-          <button className="btn" disabled>Finalising…</button>
+          <button className="btn" disabled>Finalizing…</button>
         )}
       </div>
     </div>

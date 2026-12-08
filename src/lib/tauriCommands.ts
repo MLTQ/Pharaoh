@@ -342,8 +342,11 @@ export const listPaletteTakes = (args: {
 }): Promise<PaletteTakeFile[]> =>
   invoke("list_palette_takes", args);
 
-export const listGeneratedAudioAssets = (projectId: string): Promise<GeneratedAudioAsset[]> =>
-  invoke("list_generated_audio_assets", { projectId });
+export const listGeneratedAudioAssets = (
+  projectId: string,
+  sceneSlug?: string,
+): Promise<GeneratedAudioAsset[]> =>
+  invoke("list_generated_audio_assets", { projectId, sceneSlug: sceneSlug ?? null });
 
 export const updateSidecarQa = (args: {
   audioPath: string;

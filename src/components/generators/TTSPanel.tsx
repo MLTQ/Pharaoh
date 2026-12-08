@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
-import { Icon, PeaksWave, Wave } from "../shared/atoms";
+import { PeaksWave, Wave } from "../shared/atoms";
 import { TakeRow, TakeList, EmptyTakes } from "../shared/TakeList";
 import { PlayButton } from "../shared/PlayButton";
 import { SceneRouter } from "./RichDirector";
@@ -144,7 +144,6 @@ export const TTSPanel: React.FC<TTSPanelProps> = ({ scenes, defaultScene }) => {
         setGeneratedAssets(assets.filter((asset) =>
           asset.kind === "tts"
           && asset.scene_slug === sceneSlug
-          && asset.model.toLowerCase().startsWith("qwen3-tts")
         ));
       })
       .catch(() => {});
@@ -218,7 +217,7 @@ export const TTSPanel: React.FC<TTSPanelProps> = ({ scenes, defaultScene }) => {
         audioPath: selectedTake.audioPath,
         durationMs: selectedTake.durationMs,
       });
-      setRouteMessage(`Sent ${selectedTake.label} to dialogue row ${result.rowIndex + 1}${result.replaced ? " (replaced)" : ""}.`);
+      setRouteMessage(`Sent ${selectedTake.label} to dialogue cue ${result.rowIndex + 1}${result.replaced ? " (replaced)" : ""}.`);
     } catch (e) {
       setRouteMessage(`Send failed: ${String(e)}`);
     } finally {
@@ -233,30 +232,17 @@ export const TTSPanel: React.FC<TTSPanelProps> = ({ scenes, defaultScene }) => {
       <div className="panel-main">
         <div className="panel-header">
           <div className="panel-header-left">
-            <span className="eyebrow tts">
-              {engine === "breeze"
-                ? <>breeze tts 2 · cloned from {selectedChar!.voice_assignment.ref_audio_path!.split("/").pop()}</>
-                : engine === "clone"
-                ? <>qwen3-tts clone · cloned from {selectedChar!.voice_assignment.ref_audio_path!.split("/").pop()}</>
-                : <>preset voice · {customSpeaker}</>}
-            </span>
-            <span className="ttl">Voice / Dialogue</span>
+            <span className="ttl">Dialogue</span>
             <span className="desc">
               {engine === "breeze"
-                ? <>{selectedChar!.name} speaks in the voice of their gold reference clip, performed the way the
-                  Direction says ("furious, voice rising"). Naming a palette emotion adds its direction and uses its
-                  real clip as the reference. Vocal events like [laughs] or [sighs] (the chips above the line) are performed, not read.</>
+                ? "Write the spoken line and delivery direction. Pick a palette emotion or insert vocal cues like [laughs] or [sighs]."
                 : engine === "clone"
-                ? <>{selectedChar!.name} speaks in the voice of their gold reference clip (Qwen3-TTS — Breeze isn't
-                  running, so written direction isn't performed). Direction can name a palette emotion ("angry",
-                  "sadly…") to clone that emotion's reference instead.</>
-                : <>Write the spoken line separately from the performance direction. Direction is sent as
-                  Qwen CustomVoice instruction text, not spoken dialogue.</>}
+                ? "Write the spoken line and choose an optional emotion to match its reference voice."
+                : "Write the spoken line and describe the delivery, pacing, or emotion."}
             </span>
           </div>
           <div style={{ display: "flex", flexDirection: "column", alignItems: "flex-end", gap: 4 }}>
             <button className="btn btn-tts" onClick={handleGenerate} disabled={generating || !line.trim()}>
-              <Icon name="sparkle" style={{ width: 14, height: 14 }} />
               {generating ? "Submitting…" : "Generate take"}
             </button>
             {genError && (
@@ -285,7 +271,7 @@ export const TTSPanel: React.FC<TTSPanelProps> = ({ scenes, defaultScene }) => {
             const hue = CHAR_HUE(c.id);
             const color = `oklch(0.7 0.12 ${hue})`;
             const va = c.voice_assignment;
-            const assignedSpeaker = va.speaker || "Vivian";
+            const voiceBadge = va.ref_audio_path ? "Cloned" : (va.speaker || "Vivian");
             const instruct = va.instruct_default ?? "";
             return (
               <div
@@ -293,27 +279,22 @@ export const TTSPanel: React.FC<TTSPanelProps> = ({ scenes, defaultScene }) => {
                 className={`speaker-card ${active ? "active" : ""}`}
                 onClick={() => handleSelectSpeaker(c.id)}
               >
-                <span className="id" style={{ display: "flex", alignItems: "center", gap: 5 }}>
+                <span className="id" style={{ display: "flex", alignItems: "center", gap: 6 }}>
                   <span style={{
                     width: 7, height: 7, borderRadius: "50%",
                     background: color, display: "inline-block", flexShrink: 0,
                   }} />
-                  {c.id}
                   <span style={{
-                    fontFamily: "var(--font-mono)", fontSize: 8, letterSpacing: "0.04em",
+                    fontFamily: "var(--font-mono)", fontSize: 9, letterSpacing: "0.04em",
                     color: active ? "var(--tts)" : "var(--fg-4)",
-                    marginLeft: 2,
                   }}>
-                    {assignedSpeaker}
+                    {voiceBadge}
                   </span>
                 </span>
                 <span className="name">{c.name}</span>
                 <span className="desc" style={{ WebkitLineClamp: 2 }}>
                   {instruct || c.description || "—"}
                 </span>
-                <div className="wave">
-                  <Wave width={200} height={16} seed={c.id.charCodeAt(0)} count={42} color="var(--tts)" />
-                </div>
               </div>
             );
           })}
@@ -346,7 +327,7 @@ export const TTSPanel: React.FC<TTSPanelProps> = ({ scenes, defaultScene }) => {
                 {engine === "breeze"
                   ? (breezeDirection(selectedChar, direction) ? `performs: ${breezeDirection(selectedChar, direction).slice(0, 60)}` : "plain clone")
                   : engine === "clone"
-                  ? `emotion → ${paletteEntryFor(selectedChar, direction)?.label ?? "gold reference"}`
+                  ? `emotion → ${paletteEntryFor(selectedChar, direction)?.label ?? "primary reference"}`
                   : "instruction"}
               </span>
             </div>
@@ -365,9 +346,9 @@ export const TTSPanel: React.FC<TTSPanelProps> = ({ scenes, defaultScene }) => {
               value={direction}
               onChange={(e) => setDirection(e.target.value)}
               placeholder={engine === "breeze"
-                ? "Describe the delivery (\"quiet and heartbroken, slow\") or name a palette emotion — or leave blank."
+                ? "Describe the delivery (\"quiet and heartbroken, slow\") or pick a palette emotion — or leave blank."
                 : engine === "clone"
-                ? "Name a palette emotion (angry, tender, sadly…) — or leave blank for the gold reference."
+                ? "Pick a palette emotion (angry, tender, sadly…) — or leave blank for the primary reference."
                 : "Describe delivery, emotion, pacing, proximity, or accent."}
               style={{ minHeight: 148, fontSize: 12, lineHeight: 1.55 }}
             />
@@ -380,14 +361,11 @@ export const TTSPanel: React.FC<TTSPanelProps> = ({ scenes, defaultScene }) => {
               <span>Temperature</span>
               <span className="hint">{temperature.toFixed(2)}</span>
             </div>
-            <div className="slider-row">
-              <input
-                type="range" className="slider tts"
-                min="0.1" max="1.5" step="0.01"
-                value={temperature} onChange={(e) => setTemperature(Number(e.target.value))}
-              />
-              <span className="slider-val">{temperature.toFixed(2)}</span>
-            </div>
+            <input
+              type="range" className="slider tts"
+              min="0.1" max="1.5" step="0.01"
+              value={temperature} onChange={(e) => setTemperature(Number(e.target.value))}
+            />
           </div>
           <div className="field">
             <div className="field-label">
@@ -407,7 +385,7 @@ export const TTSPanel: React.FC<TTSPanelProps> = ({ scenes, defaultScene }) => {
             <div className="field-label"><span>Seed</span><span className="hint">deterministic</span></div>
             <div style={{ display: "flex", gap: 6 }}>
               <input className="input" type="number" value={seed} onChange={(e) => setSeed(Number(e.target.value) || 0)} />
-              <button className="btn btn-sm" onClick={() => setSeed(Math.floor(Math.random() * 99999))}>roll</button>
+              <button className="btn btn-sm" onClick={() => setSeed(Math.floor(Math.random() * 99999))}>Roll</button>
             </div>
           </div>
         </div>
@@ -435,15 +413,15 @@ export const TTSPanel: React.FC<TTSPanelProps> = ({ scenes, defaultScene }) => {
                 {selectedVoice.instruct_default}
               </div>
             )}
-            {selectedVoice?.model === "Clone" && (
-              <div style={{
-                marginTop: 8, fontFamily: "var(--font-mono)", fontSize: 9.5,
-                color: selectedVoice.ref_audio_path ? "var(--st-rendered)" : "var(--fg-4)",
-                letterSpacing: "0.06em",
-              }}>
-                clone reference kept for design; dialogue uses CustomVoice
-              </div>
-            )}
+            <div style={{
+              marginTop: 8, fontFamily: "var(--font-mono)", fontSize: 9.5,
+              color: selectedVoice?.ref_audio_path ? "var(--fg-3)" : "var(--fg-4)",
+              letterSpacing: "0.04em",
+            }}>
+              {selectedVoice?.ref_audio_path
+                ? `Reference voice · ${basename(selectedVoice.ref_audio_path)}`
+                : `Preset voice · ${customSpeaker}`}
+            </div>
           </div>
         )}
 
@@ -501,7 +479,7 @@ export const TTSPanel: React.FC<TTSPanelProps> = ({ scenes, defaultScene }) => {
                     border: `1px solid ${selectedTakePath === asset.audio_path ? "var(--tts)" : "var(--line-1)"}`,
                     borderLeft: `2px solid ${selectedTakePath === asset.audio_path ? "var(--tts)" : "transparent"}`,
                     background: selectedTakePath === asset.audio_path ? "color-mix(in oklch, var(--tts) 10%, var(--bg-1))" : "transparent",
-                    borderRadius: "var(--r)",
+                    borderRadius: "var(--radius)",
                     padding: 8,
                     display: "grid",
                     gridTemplateColumns: "1fr auto",
@@ -526,7 +504,7 @@ export const TTSPanel: React.FC<TTSPanelProps> = ({ scenes, defaultScene }) => {
               {selectableTakes.length > 0 && (
                 <div style={{ fontFamily: "var(--font-mono)", fontSize: 9.5, color: selectedTake ? "var(--tts)" : "var(--fg-4)", letterSpacing: "0.05em" }}>
                   {selectedTake ? `selected · ${selectedTake.label}` : "select a completed take to route it"}
-                  {routing ? " · sending..." : ""}
+                  {routing ? " · sending…" : ""}
                 </div>
               )}
             </div>

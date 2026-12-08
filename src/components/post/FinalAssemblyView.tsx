@@ -54,7 +54,7 @@ const SceneStrip: React.FC<SceneStripProps> = ({
   return (
     <div style={{
       display: "grid",
-      gridTemplateColumns: "60px 60px 1fr 220px 90px 56px",
+      gridTemplateColumns: "60px 1fr 220px 90px 92px",
       alignItems: "center",
       gap: 10,
       padding: "10px 14px",
@@ -81,19 +81,6 @@ const SceneStrip: React.FC<SceneStripProps> = ({
             cursor: index === total - 1 ? "default" : "pointer", fontFamily: "var(--font-mono)", fontSize: 10,
           }}
         >▼</button>
-      </div>
-
-      {/* Status indicator */}
-      <div style={{ display: "flex", alignItems: "center", justifyContent: "center" }}>
-        <span
-          title={rendered ? "Rendered" : "Not yet rendered"}
-          style={{
-            width: 12, height: 12, borderRadius: "50%",
-            border: `1.5px solid ${rendered ? "var(--st-rendered)" : "var(--st-draft)"}`,
-            background: rendered ? "var(--st-rendered)" : "transparent",
-            boxShadow: rendered ? "0 0 6px color-mix(in oklch, var(--st-rendered) 40%, transparent)" : "none",
-          }}
-        />
       </div>
 
       {/* Scene title + slug */}
@@ -134,14 +121,21 @@ const SceneStrip: React.FC<SceneStripProps> = ({
         )}
       </div>
 
-      {/* Status badge */}
-      <div style={{ textAlign: "right" }}>
+      {/* Status */}
+      <div style={{ display: "flex", alignItems: "center", justifyContent: "flex-end", gap: 6 }}>
+        <span
+          style={{
+            width: 8, height: 8, borderRadius: "50%", flexShrink: 0,
+            border: `1.5px solid ${rendered ? "var(--st-rendered)" : "var(--st-draft)"}`,
+            background: rendered ? "var(--st-rendered)" : "transparent",
+          }}
+        />
         <span style={{
-          fontFamily: "var(--font-mono)", fontSize: 9, letterSpacing: "0.06em",
+          fontFamily: "var(--font-mono)", fontSize: 9.5, letterSpacing: "0.05em",
           textTransform: "uppercase",
           color: rendered ? "var(--st-rendered)" : "var(--fg-4)",
         }}>
-          {rendered ? "ready" : "pending"}
+          {rendered ? "Ready" : "Pending"}
         </span>
       </div>
     </div>
@@ -268,7 +262,7 @@ export const FinalAssemblyView: React.FC = () => {
 
   const handleRender = async () => {
     if (!realProjectId) {
-      pushToast({ kind: "warn", title: "Open a real project to render the episode" });
+      pushToast({ kind: "warn", title: "Open a project to render the episode" });
       return;
     }
     if (orderedSlugs.length === 0) {
@@ -326,36 +320,34 @@ export const FinalAssemblyView: React.FC = () => {
       <div style={{ maxWidth: 1100, margin: "0 auto", padding: "28px 32px" }}>
 
         {/* Header */}
-        <div style={{ marginBottom: 24 }}>
-          <div className="kicker" style={{ marginBottom: 8 }}>Post · Final Assembly</div>
+        <div style={{ marginBottom: 20 }}>
           <h1 style={{ fontSize: 28, fontWeight: 600, letterSpacing: "-0.012em", color: "var(--fg-0)", margin: 0 }}>
             Episode
           </h1>
           <div style={{ marginTop: 6, fontSize: 13, color: "var(--fg-2)" }}>
-            Concatenate scene renders into <code style={{ fontFamily: "var(--font-mono)", color: "var(--fg-1)" }}>output/final.wav</code> with crossfades and an episode-wide master pass.
+            Combine scene renders with crossfades and an episode-wide loudness master.
           </div>
         </div>
 
-        {/* Episode summary card */}
+        {/* Episode summary strip */}
         <div style={{
           display: "grid",
           gridTemplateColumns: "1fr 1fr 1fr",
           gap: 16,
-          padding: 18,
-          background: "var(--bg-1)",
-          border: "1px solid var(--line-1)",
-          borderRadius: 4,
-          marginBottom: 24,
+          padding: "16px 0",
+          borderTop: "1px solid var(--line-1)",
+          borderBottom: "1px solid var(--line-1)",
+          marginBottom: 20,
         }}>
           <div>
-            <div className="kicker" style={{ marginBottom: 4 }}>Scenes</div>
+            <div className="field-label" style={{ marginBottom: 4 }}>Scenes</div>
             <div style={{ fontSize: 22, fontWeight: 600, color: "var(--fg-0)" }}>
               {renderedCount}<span style={{ fontSize: 14, fontWeight: 400, color: "var(--fg-3)" }}> / {orderedScenes.length}</span>
             </div>
             <div style={{ fontSize: 11, color: "var(--fg-4)", marginTop: 2 }}>rendered</div>
           </div>
           <div>
-            <div className="kicker" style={{ marginBottom: 4 }}>Projected duration</div>
+            <div className="field-label" style={{ marginBottom: 4 }}>Projected duration</div>
             <div style={{ fontSize: 22, fontWeight: 600, color: "var(--fg-0)", fontFamily: "var(--font-mono)" }}>
               {Math.floor(projectedDurationSec / 60)}:{String(Math.floor(projectedDurationSec % 60)).padStart(2, "0")}
             </div>
@@ -364,7 +356,7 @@ export const FinalAssemblyView: React.FC = () => {
             </div>
           </div>
           <div>
-            <div className="kicker" style={{ marginBottom: 4 }}>Last render</div>
+            <div className="field-label" style={{ marginBottom: 4 }}>Last render</div>
             {finalMeta ? (
               <>
                 <div style={{ fontSize: 14, fontFamily: "var(--font-mono)", lineHeight: 1.4 }}>
@@ -377,18 +369,18 @@ export const FinalAssemblyView: React.FC = () => {
                 </div>
               </>
             ) : (
-              <div style={{ fontSize: 11, color: "var(--fg-4)" }}>no episode rendered yet</div>
+              <div style={{ fontSize: 11, color: "var(--fg-4)" }}>No episode rendered yet</div>
             )}
           </div>
         </div>
 
         {/* Controls */}
         <div style={{
-          display: "flex", alignItems: "center", gap: 12, padding: 12,
-          background: "var(--bg-1)", border: "1px solid var(--line-1)", borderRadius: 4, marginBottom: 16,
+          display: "flex", alignItems: "center", gap: 12, padding: "4px 0 18px",
+          borderBottom: "1px solid var(--line-1)", marginBottom: 18,
         }}>
           <label style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 11, color: "var(--fg-3)" }}>
-            <span style={{ fontFamily: "var(--font-mono)", letterSpacing: "0.04em", color: "var(--fg-4)" }}>CROSSFADE</span>
+            <span className="field-label">Crossfade</span>
             <select
               value={crossfadeMs}
               onChange={(e) => setCrossfadeMs(Number(e.target.value))}
@@ -407,7 +399,7 @@ export const FinalAssemblyView: React.FC = () => {
           </label>
 
           <label style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 11, color: "var(--fg-3)" }}>
-            <span style={{ fontFamily: "var(--font-mono)", letterSpacing: "0.04em", color: "var(--fg-4)" }}>MASTER</span>
+            <span className="field-label">Master</span>
             <select
               value={targetLufs}
               onChange={(e) => setTargetLufs(Number(e.target.value))}
@@ -441,7 +433,7 @@ export const FinalAssemblyView: React.FC = () => {
             className="btn btn-primary"
             onClick={handleRender}
             disabled={rendering || !realProjectId || orderedScenes.length === 0}
-            title={!realProjectId ? "Open a real project" : orderedScenes.length === 0 ? "No scenes" : undefined}
+            title={!realProjectId ? "Open a project first" : orderedScenes.length === 0 ? "No scenes" : undefined}
           >
             <Icon name="download" style={{ width: 14, height: 14 }} />
             {rendering ? "Rendering…" : finalPath ? "Re-render episode" : "Render episode"}
@@ -460,14 +452,13 @@ export const FinalAssemblyView: React.FC = () => {
         {/* Scene strip list */}
         <div style={{ background: "var(--bg-1)", border: "1px solid var(--line-1)", borderRadius: 4, overflow: "hidden" }}>
           <div style={{
-            display: "grid", gridTemplateColumns: "60px 60px 1fr 220px 90px 56px",
+            display: "grid", gridTemplateColumns: "60px 1fr 220px 90px 92px",
             gap: 10, padding: "8px 14px",
             background: "var(--bg-2)", borderBottom: "1px solid var(--line-1)",
             fontFamily: "var(--font-mono)", fontSize: 9, letterSpacing: "0.06em",
             textTransform: "uppercase", color: "var(--fg-4)",
           }}>
             <div style={{ textAlign: "center" }}>Order</div>
-            <div style={{ textAlign: "center" }}>State</div>
             <div>Scene</div>
             <div>Loudness</div>
             <div style={{ textAlign: "right" }}>Audition</div>
@@ -499,9 +490,8 @@ export const FinalAssemblyView: React.FC = () => {
         </div>
 
         <div style={{ marginTop: 16, fontSize: 11, color: "var(--fg-4)", lineHeight: 1.6 }}>
-          Scenes without a render are rendered on demand when you hit Render episode.
-          The episode passes through one final loudnorm + alimiter so per-scene
-          drift is corrected and the deliverable hits the chosen target.
+          Scenes without a render are rendered automatically when you render the episode.
+          The final master applies loudness normalization and peak limiting so every scene sits cleanly at your target level.
         </div>
       </div>
     </div>

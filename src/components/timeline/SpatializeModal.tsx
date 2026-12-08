@@ -166,7 +166,7 @@ export const SpatializeModal: React.FC<SpatializeModalProps> = ({
 
   const startPreview = useCallback(async () => {
     if (!row.file) {
-      setPreviewError("This row has no audio file assigned yet.");
+      setPreviewError("This clip has no audio file assigned yet.");
       return;
     }
     setPreviewError(null);
@@ -304,8 +304,8 @@ export const SpatializeModal: React.FC<SpatializeModalProps> = ({
           maxHeight: "92vh",
           overflowY: "auto",
           background: "var(--bg-1)",
-          border: "1px solid var(--fg-3)",
-          borderRadius: 6,
+          border: "1px solid var(--line-2)",
+          borderRadius: 4,
           padding: 18,
           color: "var(--fg-0)",
           boxShadow: "0 12px 40px rgba(0,0,0,0.45)",
@@ -317,7 +317,7 @@ export const SpatializeModal: React.FC<SpatializeModalProps> = ({
           <div style={{ fontWeight: 600, fontSize: 14, flex: 1 }}>
             Spatialize · <span style={{ color: "var(--fg-2)" }}>{rowLabel}</span>
           </div>
-          <button onClick={onClose} style={closeBtnStyle}>×</button>
+          <button onClick={onClose} className="btn btn-sm" style={{ padding: "1px 6px", lineHeight: 1 }}>×</button>
         </div>
 
         {/* ── Mode toggle ── */}
@@ -341,34 +341,29 @@ export const SpatializeModal: React.FC<SpatializeModalProps> = ({
             onChange={(el) => setDisplayedPosition(displayAz, el)}
           />
           <div style={{ flex: 1, fontSize: 12, color: "var(--fg-2)" }}>
-            <div style={{ marginBottom: 8 }}>
+            <div style={{ marginBottom: 10 }}>
               <span style={readoutLabel}>Azimuth</span>
               <span style={readoutValue}>{displayAz.toFixed(1)}°</span>
-              <div style={{ fontSize: 11, color: "var(--fg-3)" }}>
-                0 = front · 90 = right · 180 = back · 270 = left
-              </div>
             </div>
-            <div style={{ marginBottom: 12 }}>
+            <div style={{ marginBottom: 14 }}>
               <span style={readoutLabel}>Elevation</span>
               <span style={readoutValue}>{displayEl.toFixed(1)}°</span>
-              <div style={{ fontSize: 11, color: "var(--fg-3)" }}>
-                0 = ear level · ±90 = directly above/below
-              </div>
             </div>
             <button
+              className="btn btn-primary"
               onClick={previewPlaying ? stopPreview : startPreview}
               disabled={previewLoading || !row.file}
-              style={{ ...primaryBtnStyle, width: "100%" }}
+              style={{ width: "100%", justifyContent: "center" }}
             >
               {previewLoading ? "Loading…" : previewPlaying ? "Stop preview" : "Preview"}
             </button>
             {!row.file && (
               <div style={{ fontSize: 11, color: "var(--warn)", marginTop: 6 }}>
-                Assign a file to this row first to preview.
+                Assign an audio file to this clip first to preview.
               </div>
             )}
             {previewError && (
-              <div style={{ fontSize: 11, color: "var(--error, #e88)", marginTop: 6 }}>
+              <div style={{ fontSize: 11, color: "var(--error)", marginTop: 6 }}>
                 {previewError}
               </div>
             )}
@@ -376,36 +371,25 @@ export const SpatializeModal: React.FC<SpatializeModalProps> = ({
         </div>
 
         {/* ── Space (room IR) picker ── */}
-        <div style={{ marginTop: 16, padding: 12, background: "var(--bg-2)", borderRadius: 4 }}>
+        <div style={{ marginTop: 16, padding: 12, background: "var(--bg-2)", border: "1px solid var(--line-1)", borderRadius: 4 }}>
           <div style={{ display: "flex", alignItems: "center", marginBottom: 8 }}>
-            <span style={{ fontWeight: 600, fontSize: 13, flex: 1 }}>Space</span>
-            <span style={{ fontSize: 11, color: "var(--fg-3)" }}>
-              ffmpeg afir convolution
-            </span>
+            <span style={{ fontWeight: 600, fontSize: 13, flex: 1 }}>Room Acoustics</span>
           </div>
           {spaces.length === 0 ? (
             <div style={{ fontSize: 12, color: "var(--fg-3)" }}>
-              No space catalog found. Run <code>./inference/download_spatial_assets.sh</code> to install the curated starter pack.
+              No room spaces installed yet. Install the spatial assets pack to enable room acoustics.
             </div>
           ) : (
             <>
               <select
+                className="select"
                 value={spaceSlug}
                 onChange={(e) => {
                   setSpaceSlug(e.target.value);
                   // Reset wet override when switching spaces — new default kicks in.
                   setWetOverride(null);
                 }}
-                style={{
-                  width: "100%",
-                  background: "var(--bg-1)",
-                  color: "var(--fg-0)",
-                  border: "1px solid var(--fg-3)",
-                  borderRadius: 3,
-                  padding: "5px 8px",
-                  fontSize: 13,
-                  marginBottom: 8,
-                }}
+                style={{ marginBottom: 8 }}
               >
                 {spaces.map((sp) => (
                   <option
@@ -413,7 +397,7 @@ export const SpatializeModal: React.FC<SpatializeModalProps> = ({
                     value={sp.slug}
                     disabled={!sp.available}
                   >
-                    {sp.label}{sp.available ? "" : "  (not installed)"}
+                    {sp.label}{sp.available ? "" : " (not installed)"}
                   </option>
                 ))}
               </select>
@@ -427,7 +411,7 @@ export const SpatializeModal: React.FC<SpatializeModalProps> = ({
                   )}
                   {!selectedSpace.available && selectedSpace.file && (
                     <span style={{ display: "block", color: "var(--warn)", marginTop: 3 }}>
-                      IR file not installed yet — run <code>./inference/download_spatial_assets.sh</code> or drop the file in <code>assets/spaces/</code>.
+                      This room space isn't installed yet. Install the spatial assets pack to use it.
                     </span>
                   )}
                 </div>
@@ -446,7 +430,7 @@ export const SpatializeModal: React.FC<SpatializeModalProps> = ({
                   />
                   <span style={{
                     color: "var(--fg-0)",
-                    fontFamily: "ui-monospace, monospace",
+                    fontFamily: "var(--font-mono)",
                     fontSize: 12,
                     minWidth: 36,
                     textAlign: "right",
@@ -455,18 +439,10 @@ export const SpatializeModal: React.FC<SpatializeModalProps> = ({
                   </span>
                   {wetOverride != null && (
                     <button
+                      className="btn btn-sm"
                       onClick={() => setWetOverride(null)}
-                      style={{
-                        background: "transparent",
-                        border: "1px solid var(--fg-3)",
-                        color: "var(--fg-2)",
-                        borderRadius: 3,
-                        padding: "2px 6px",
-                        fontSize: 10,
-                        cursor: "pointer",
-                      }}
                       title="Revert to preset default"
-                    >reset</button>
+                    >Reset</button>
                   )}
                 </div>
               )}
@@ -479,12 +455,11 @@ export const SpatializeModal: React.FC<SpatializeModalProps> = ({
           <div style={{ marginTop: 18 }}>
             <div style={{ display: "flex", alignItems: "center", marginBottom: 6 }}>
               <span style={{ flex: 1, fontWeight: 600, fontSize: 13 }}>Waypoints</span>
-              <button onClick={addWaypoint} style={secondaryBtnStyle}>+ Add</button>
+              <button className="btn btn-sm" onClick={addWaypoint}>+ Add</button>
             </div>
             {waypoints.length === 0 ? (
               <div style={{ fontSize: 12, color: "var(--fg-3)", padding: "8px 4px" }}>
-                No waypoints yet. The dial above is the static fallback.
-                Add a waypoint to start building a trajectory.
+                No waypoints yet. Add a waypoint to animate movement across the clip.
               </div>
             ) : (
               <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
@@ -505,10 +480,10 @@ export const SpatializeModal: React.FC<SpatializeModalProps> = ({
 
         {/* ── Footer ── */}
         <div style={{ display: "flex", gap: 8, marginTop: 18, justifyContent: "flex-end" }}>
-          <button onClick={handleClear} style={dangerBtnStyle}>Clear spatial</button>
+          <button className="btn" onClick={handleClear}>Clear spatial</button>
           <div style={{ flex: 1 }} />
-          <button onClick={onClose} style={secondaryBtnStyle}>Cancel</button>
-          <button onClick={handleSave} style={primaryBtnStyle}>Save</button>
+          <button className="btn" onClick={onClose}>Cancel</button>
+          <button className="btn btn-primary" onClick={handleSave}>Save</button>
         </div>
       </div>
     </div>
@@ -561,7 +536,7 @@ const AzimuthDial: React.FC<{ azimuth: number; onChange: (az: number) => void }>
       onPointerCancel={() => setDragging(false)}
     >
       {/* Outer ring */}
-      <circle cx={cx} cy={cy} r={RING_RADIUS} fill="var(--bg-2)" stroke="var(--fg-3)" strokeWidth={1} />
+      <circle cx={cx} cy={cy} r={RING_RADIUS} fill="var(--bg-2)" stroke="var(--line-2)" strokeWidth={1} />
       {/* Cardinal ticks */}
       {[0, 90, 180, 270].map((a) => {
         const rad = a * Math.PI / 180;
@@ -569,7 +544,7 @@ const AzimuthDial: React.FC<{ azimuth: number; onChange: (az: number) => void }>
         const y1 = cy - (RING_RADIUS - 6) * Math.cos(rad);
         const x2 = cx + (RING_RADIUS + 2) * Math.sin(rad);
         const y2 = cy - (RING_RADIUS + 2) * Math.cos(rad);
-        return <line key={a} x1={x1} y1={y1} x2={x2} y2={y2} stroke="var(--fg-3)" strokeWidth={1} />;
+        return <line key={a} x1={x1} y1={y1} x2={x2} y2={y2} stroke="var(--line-2)" strokeWidth={1} />;
       })}
       {/* Cardinal labels */}
       <text x={cx} y={cy - RING_RADIUS - 6} textAnchor="middle" fill="var(--fg-2)" fontSize={11}>F</text>
@@ -628,7 +603,7 @@ const WaypointRow: React.FC<{
       display: "flex", alignItems: "center", gap: 8,
       padding: "6px 8px",
       background: selected ? "var(--bg-2)" : "transparent",
-      border: `1px solid ${selected ? "var(--tts)" : "var(--fg-3)"}`,
+      border: `1px solid ${selected ? "var(--tts)" : "var(--line-1)"}`,
       borderRadius: 4,
       cursor: "pointer",
       fontSize: 12,
@@ -688,11 +663,12 @@ const NumberSpin: React.FC<{
       onClick={(e) => e.stopPropagation()}
       style={{
         width: 52,
-        background: "var(--bg-1)",
-        border: "1px solid var(--fg-3)",
+        background: "var(--bg-0)",
+        border: "1px solid var(--line-1)",
         color: "var(--fg-0)",
         borderRadius: 3,
         padding: "2px 4px",
+        fontFamily: "var(--font-mono)",
         fontSize: 11,
       }}
     />
@@ -703,17 +679,8 @@ const ModeButton: React.FC<React.PropsWithChildren<{ active: boolean; onClick: (
   active, onClick, children,
 }) => (
   <button
+    className={`btn btn-sm${active ? " btn-primary" : ""}`}
     onClick={onClick}
-    style={{
-      padding: "6px 12px",
-      background: active ? "var(--tts)" : "var(--bg-2)",
-      color: active ? "var(--bg-0)" : "var(--fg-0)",
-      border: `1px solid ${active ? "var(--tts)" : "var(--fg-3)"}`,
-      borderRadius: 4,
-      cursor: "pointer",
-      fontSize: 12,
-      fontWeight: active ? 600 : 400,
-    }}
   >
     {children}
   </button>
@@ -772,27 +739,9 @@ function clamp(v: number, lo: number, hi: number) { return Math.max(lo, Math.min
 function round1(v: number) { return Math.round(v * 10) / 10; }
 function round3(v: number) { return Math.round(v * 1000) / 1000; }
 
-const closeBtnStyle: React.CSSProperties = {
-  background: "transparent", border: "none", color: "var(--fg-2)",
-  fontSize: 20, cursor: "pointer", padding: "0 4px",
-};
-const primaryBtnStyle: React.CSSProperties = {
-  background: "var(--tts)", color: "var(--bg-0)", border: "none",
-  borderRadius: 4, padding: "6px 14px", cursor: "pointer", fontSize: 12, fontWeight: 600,
-};
-const secondaryBtnStyle: React.CSSProperties = {
-  background: "var(--bg-2)", color: "var(--fg-0)",
-  border: "1px solid var(--fg-3)", borderRadius: 4,
-  padding: "6px 12px", cursor: "pointer", fontSize: 12,
-};
-const dangerBtnStyle: React.CSSProperties = {
-  background: "transparent", color: "var(--fg-2)",
-  border: "1px solid var(--fg-3)", borderRadius: 4,
-  padding: "6px 12px", cursor: "pointer", fontSize: 12,
-};
 const readoutLabel: React.CSSProperties = {
   color: "var(--fg-3)", marginRight: 6, fontSize: 11,
 };
 const readoutValue: React.CSSProperties = {
-  color: "var(--fg-0)", fontFamily: "ui-monospace, monospace", fontSize: 13,
+  color: "var(--fg-0)", fontFamily: "var(--font-mono)", fontSize: 13,
 };

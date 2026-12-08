@@ -95,44 +95,26 @@ const CharRow: React.FC<CharRowProps> = ({ char, onSaveName, onSaveDesc, onSaveI
   const va    = char.voice_assignment;
 
   const modelLabel = va.model === "Clone"
-    ? (va.ref_audio_path ? "clone ✓" : "clone — no ref")
-    : va.model === "VoiceDesign" ? "voice design"
-    : "custom";
+    ? (va.ref_audio_path ? "Voice Clone · ready" : "Voice Clone · no ref")
+    : va.model === "VoiceDesign" ? "Voice Design"
+    : "Preset Voice";
 
   return (
     <div style={{
       padding: "14px 0",
       borderBottom: "1px solid var(--line-1)",
       display: "grid",
-      gridTemplateColumns: "110px 1fr 110px",
+      gridTemplateColumns: "1fr 130px",
       gap: 16,
       alignItems: "start",
     }}>
-      {/* ID column */}
-      <div style={{ paddingTop: 2 }}>
-        <div style={{
-          display: "flex", alignItems: "center", gap: 6,
-          fontFamily: "var(--font-mono)", color: "var(--fg-3)",
-          fontSize: 11, letterSpacing: "0.1em",
-        }}>
+      {/* Name + bio + voice direction */}
+      <div>
+        <div style={{ display: "flex", alignItems: "center", gap: 8, fontWeight: 500, marginBottom: 4, color: "var(--fg-0)", fontSize: 14 }}>
           <span style={{
             width: 8, height: 8, borderRadius: "50%",
             background: color, display: "inline-block", flexShrink: 0,
           }} />
-          {char.id}
-        </div>
-        <div style={{
-          marginTop: 6, fontFamily: "var(--font-mono)", fontSize: 9,
-          color: va.ref_audio_path ? "var(--st-rendered)" : "var(--fg-4)",
-          letterSpacing: "0.05em",
-        }}>
-          {modelLabel}
-        </div>
-      </div>
-
-      {/* Name + bio + voice direction */}
-      <div>
-        <div style={{ fontWeight: 500, marginBottom: 4, color: "var(--fg-0)", fontSize: 14 }}>
           <EditableText
             value={char.name}
             onSave={onSaveName}
@@ -164,15 +146,14 @@ const CharRow: React.FC<CharRowProps> = ({ char, onSaveName, onSaveDesc, onSaveI
         </div>
       </div>
 
-      {/* Voice model column */}
+      {/* Voice method column */}
       <div style={{
         fontFamily: "var(--font-mono)", fontSize: 10,
-        color: "var(--tts)", textAlign: "right", paddingTop: 2,
+        color: va.ref_audio_path || va.model !== "Clone" ? "var(--fg-2)" : "var(--fg-4)",
+        textAlign: "right", paddingTop: 2,
         lineHeight: 1.5,
       }}>
-        {va.model === "Clone" ? "Qwen3-TTS\nClone"
-          : va.model === "VoiceDesign" ? "Qwen3-TTS\nVoice Design"
-          : "Qwen3-TTS\nCustom"}
+        {modelLabel}
       </div>
     </div>
   );
@@ -188,7 +169,6 @@ export const StoryBibleView: React.FC = () => {
 
   return (
     <div style={{ position: "absolute", inset: 0, overflow: "auto", background: "var(--bg-1)" }}>
-      <div className="grain" />
       <div className="doc">
 
         {/* Header */}
@@ -240,9 +220,6 @@ export const StoryBibleView: React.FC = () => {
 
         {/* Cast */}
         <h3>Cast &amp; voice direction</h3>
-        <div style={{ fontSize: 11, color: "var(--fg-4)", marginBottom: 12, fontFamily: "var(--font-mono)", letterSpacing: "0.04em" }}>
-          Click any field to edit. Changes sync to Cast &amp; Voices.
-        </div>
         {characters.map((char) => (
           <CharRow
             key={char.id}

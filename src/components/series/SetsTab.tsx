@@ -33,7 +33,7 @@ export const SetsTab: React.FC<{ series: Series; patch: (p: Partial<Series>) => 
       {series.sets.length === 0 ? (
         <Empty>No sets.</Empty>
       ) : series.sets.map((s) => (
-        <div key={s.id} style={{ padding: 16, border: "1px solid var(--line-1)", borderRadius: 4, background: "var(--bg-2)", marginBottom: 12 }}>
+        <div key={s.id} style={{ padding: "16px 0", borderBottom: "1px solid var(--line-1)" }}>
           <TwoCol>
             <Field label="Name">
               <input className="input" value={s.name}

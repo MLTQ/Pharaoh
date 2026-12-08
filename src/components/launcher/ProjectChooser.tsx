@@ -205,12 +205,9 @@ export const ProjectChooser: React.FC<ProjectChooserProps> = ({ anchorX, anchorY
         borderTop: "1px solid var(--line-1)",
         background: "var(--bg-2)",
         flexShrink: 0,
-        display: "flex", justifyContent: "space-between", alignItems: "center",
+        display: "flex", justifyContent: "flex-end", alignItems: "center",
       }}>
-        <span style={{ fontFamily: "var(--font-mono)", fontSize: 9, color: "var(--fg-4)" }}>
-          Esc to close
-        </span>
-        <button className="btn btn-sm" onClick={openFullLauncher} title="Full launcher with new-project form">
+        <button className="btn btn-sm" onClick={openFullLauncher} title="Open launcher">
           New project →
         </button>
       </div>

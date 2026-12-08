@@ -72,9 +72,10 @@ export const CastTab: React.FC<{
             key={m.id}
             onClick={() => setSelId(m.id)}
             style={{
-              padding: "10px 12px", marginBottom: 6, borderRadius: 3, cursor: "pointer",
-              border: `1px solid ${m.id === selId ? "var(--music)" : "var(--line-1)"}`,
-              background: m.id === selId ? "color-mix(in oklch, var(--music) 6%, var(--bg-2))" : "var(--bg-2)",
+              padding: "10px 12px", borderRadius: 2, cursor: "pointer",
+              borderBottom: "1px solid var(--line-1)",
+              borderLeft: `2px solid ${m.id === selId ? "var(--fg-0)" : "transparent"}`,
+              background: m.id === selId ? "var(--bg-2)" : "transparent",
             }}
           >
             <div style={{ fontSize: 13, fontWeight: 600, color: "var(--fg-0)" }}>{m.name || "Unnamed"}</div>

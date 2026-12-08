@@ -130,7 +130,7 @@ export const CompareTakes: React.FC<Props> = ({ projectId, sceneSlug, rowIndex, 
                       {t.generated_at ? ` · ${new Date(t.generated_at).toLocaleString()}` : ""}
                     </div>
                   )}
-                  {inUse && <div style={{ color: "var(--st-rendered)" }}>on the row</div>}
+                  {inUse && <div style={{ color: "var(--st-rendered)" }}>in use</div>}
                 </div>
                 <div style={{ display: "flex", gap: 2 }} aria-label={`Rate take ${LETTERS[i]}`}>
                   {[1, 2, 3, 4, 5].map((r) => (
@@ -153,7 +153,7 @@ export const CompareTakes: React.FC<Props> = ({ projectId, sceneSlug, rowIndex, 
                   className="btn btn-sm"
                   disabled={inUse}
                   onClick={() => { onUse(t.path); setUsedPath(t.path); }}
-                  title="Put this take on the row"
+                  title="Use this take for this line"
                 >
                   {inUse ? "In use" : "Use"}
                 </button>
@@ -162,7 +162,7 @@ export const CompareTakes: React.FC<Props> = ({ projectId, sceneSlug, rowIndex, 
           })}
         </div>
         <div style={{ fontSize: 10, color: "var(--fg-4)", marginTop: 10 }}>
-          Order is shuffled each time. Ratings are saved with the scene; the highest-rated take is outlined.
+          Blind order · ratings saved with scene
         </div>
       </div>
     </div>,

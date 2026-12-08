@@ -112,15 +112,14 @@ export function ModelServerCards({
               <span style={{
                 width: 8, height: 8, borderRadius: "50%",
                 background: STATUS_COLOR[status] ?? "var(--fg-4)",
-                boxShadow: status === "online" ? `0 0 5px ${STATUS_COLOR[status]}` : "none",
                 flexShrink: 0,
               }} />
               <span style={{ fontWeight: 600, fontSize: 13 }}>{m.label}</span>
-              {m.port && (
+              {splitServers && m.port && (
                 <span style={{
                   fontFamily: "var(--font-mono)",
                   fontSize: 9.5,
-                  color: "var(--fg-3)",
+                  color: "var(--fg-4)",
                   marginLeft: 2,
                 }}>:{m.port}</span>
               )}
@@ -128,67 +127,47 @@ export function ModelServerCards({
               {!splitServers && (
                 <span style={{
                   fontFamily: "var(--font-mono)", fontSize: 9.5,
-                  color: "var(--fg-4)", marginRight: 8,
+                  color: "var(--fg-4)", marginRight: 6,
                 }}>
                   {effectiveUrl(m.kind)}
                 </span>
               )}
-              <span style={{ fontSize: 11, color: "var(--fg-3)" }}>{m.description}</span>
+              <span style={{
+                fontFamily: "var(--font-mono)", fontSize: 10,
+                color: STATUS_COLOR[status] ?? "var(--fg-4)",
+                textTransform: "uppercase", letterSpacing: "0.05em",
+                flexShrink: 0,
+              }}>
+                {status}{h?.vram_mb ? ` · ${h.vram_mb} MB` : ""}
+              </span>
             </div>
 
             {/* Body */}
             <div style={{ padding: "14px 16px", display: "flex", flexDirection: "column", gap: 14 }}>
-              {/* URL + health — only shown in split mode */}
+              <div style={{ fontSize: 11, color: "var(--fg-3)", lineHeight: 1.5 }}>{m.description}</div>
+
+              {/* URL — only shown in split mode */}
               {splitServers && (
-              <div style={{ display: "flex", gap: 10, alignItems: "flex-end" }}>
-                <div style={{ flex: 1 }}>
-                  <Label>Server URL</Label>
-                  <input
-                    type="text"
-                    value={urls[m.kind]}
-                    onChange={(e) => setUrls((prev) => ({ ...prev, [m.kind]: e.target.value }))}
-                    onBlur={() => onUrlBlur(m.kind)}
-                    style={{
-                      width: "100%",
-                      fontFamily: "var(--font-mono)",
-                      fontSize: 11,
-                      background: "var(--bg-0)",
-                      border: "1px solid var(--line-1)",
-                      borderRadius: 2,
-                      padding: "5px 8px",
-                      color: "var(--fg-1)",
-                      boxSizing: "border-box",
-                    }}
-                  />
-                </div>
-                <div style={{ display: "flex", flexDirection: "column", alignItems: "center", gap: 3 }}>
-                  <Label>Health</Label>
-                  <span style={{
+              <div>
+                <Label>Server URL</Label>
+                <input
+                  type="text"
+                  value={urls[m.kind]}
+                  onChange={(e) => setUrls((prev) => ({ ...prev, [m.kind]: e.target.value }))}
+                  onBlur={() => onUrlBlur(m.kind)}
+                  style={{
+                    width: "100%",
                     fontFamily: "var(--font-mono)",
-                    fontSize: 10,
-                    padding: "4px 10px",
+                    fontSize: 11,
                     background: "var(--bg-0)",
                     border: "1px solid var(--line-1)",
                     borderRadius: 2,
-                    color: STATUS_COLOR[status] ?? "var(--fg-4)",
-                  }}>
-                    {status}
-                    {h?.vram_mb ? ` · ${h.vram_mb} MB` : ""}
-                  </span>
-                </div>
+                    padding: "5px 8px",
+                    color: "var(--fg-1)",
+                    boxSizing: "border-box",
+                  }}
+                />
               </div>
-              )}
-              {/* Health badge in unified mode (no URL input) */}
-              {!splitServers && (
-                <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-                  <span style={{
-                    width: 7, height: 7, borderRadius: "50%", flexShrink: 0,
-                    background: STATUS_COLOR[status] ?? "var(--fg-4)",
-                  }} />
-                  <span style={{ fontFamily: "var(--font-mono)", fontSize: 10.5, color: STATUS_COLOR[status] ?? "var(--fg-4)" }}>
-                    {status}{h?.vram_mb ? ` · ${h.vram_mb} MB` : ""}
-                  </span>
-                </div>
               )}
 
               {/* MOSS status (SFX only) */}
@@ -234,7 +213,7 @@ export function ModelServerCards({
                       marginTop: 5, fontFamily: "var(--font-mono)", fontSize: 10,
                       color: "var(--sfx)", lineHeight: 1.5,
                     }}>
-                      ⚠ {sfxHealth.woosh_error}
+                      {sfxHealth.woosh_error}
                     </div>
                   )}
                   {sfxHealth?.woosh_ready && (
@@ -283,7 +262,7 @@ export function ModelServerCards({
                   <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
                     <div style={note}>
                       <code>setup.sh breeze</code> fetches Breeze TTS 2's code and weights into
-                      {" "}<code>~/pharaoh-models/breeze</code> (Linux + NVIDIA, ~12 GB VRAM; research / non-commercial licence).
+                      {" "}<code>~/pharaoh-models/breeze</code> (Linux + NVIDIA, ~12 GB VRAM; research / non-commercial license).
                       Breeze clones voices, performs each line's direction and vocal events, and checks takes with Whisper.
                     </div>
                     <details>
@@ -293,7 +272,7 @@ export function ModelServerCards({
                       fontSize: 10.5, color: "var(--fg-3)", lineHeight: 1.6,
                       padding: "8px 10px",
                       background: "color-mix(in oklch, var(--tts) 6%, var(--bg-2))",
-                      borderRadius: "var(--r)", border: "1px solid var(--line-2)",
+                      borderRadius: "var(--radius)", border: "1px solid var(--line-2)",
                     }}>
                       The speech tokenizer (audio codec) is shared — download it once.
                       The server automatically links it into each model variant's folder.

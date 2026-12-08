@@ -145,7 +145,7 @@ const SliderRow: React.FC<SliderRowProps> = ({
             color: "var(--fg-3)",
             background: "var(--bg-0)",
             border: "1px solid var(--line-2)",
-            borderRadius: "var(--r)",
+            borderRadius: "var(--radius)",
             padding: "6px 9px",
             marginBottom: 6,
             lineHeight: 1.55,
@@ -339,11 +339,9 @@ export const RvcModelStage: React.FC<RvcModelStageProps> = ({
       {!modelInfo && !isTraining && (
         <div style={{ marginBottom: 24 }}>
           <p style={{ fontSize: 11.5, color: "var(--fg-3)", lineHeight: 1.7, marginBottom: 16 }}>
-            Optional. RVC trains a small model on the character's real lines; with voice
-            lock on, Breeze's takes of calm lines pass through it so they sound more
-            like the recording. Breeze alone is fine for most characters — in the
-            blind test the lock helped calm lines and hurt whispers, sighs, laughs
-            and anger, so those keep Breeze's take.
+            Optional. Train a custom voice model from {character.name}'s recordings to keep calm dialogue
+            lines even closer to the original performer. Expressive lines like whispers, sighs, laughs,
+            and shouting stay untouched by default.
           </p>
 
           {!corpusReady && (
@@ -351,7 +349,7 @@ export const RvcModelStage: React.FC<RvcModelStageProps> = ({
               padding: "10px 14px",
               background: "color-mix(in oklch, var(--sfx) 8%, var(--bg-2))",
               border: "1px solid color-mix(in oklch, var(--sfx) 30%, var(--line-1))",
-              borderRadius: "var(--r)",
+              borderRadius: "var(--radius)",
               fontSize: 11,
               color: "var(--sfx)",
               fontFamily: "var(--font-mono)",
@@ -366,7 +364,7 @@ export const RvcModelStage: React.FC<RvcModelStageProps> = ({
               padding: "8px 12px",
               background: "color-mix(in oklch, var(--sfx) 8%, var(--bg-2))",
               border: "1px solid color-mix(in oklch, var(--sfx) 35%, var(--line-1))",
-              borderRadius: "var(--r)",
+              borderRadius: "var(--radius)",
               fontSize: 11,
               color: "var(--sfx)",
               marginBottom: 14,
@@ -384,9 +382,6 @@ export const RvcModelStage: React.FC<RvcModelStageProps> = ({
               borderColor: STAGE_COLOR,
               color: "var(--bg-0)",
               opacity: !corpusReady ? 0.4 : 1,
-              fontFamily: "var(--font-mono)",
-              fontSize: 11,
-              letterSpacing: "0.04em",
             }}
           >
             Train Model
@@ -401,7 +396,7 @@ export const RvcModelStage: React.FC<RvcModelStageProps> = ({
             padding: "12px 16px",
             background: `color-mix(in oklch, ${STAGE_COLOR} 8%, var(--bg-2))`,
             border: `1px solid color-mix(in oklch, ${STAGE_COLOR} 25%, var(--line-1))`,
-            borderRadius: "var(--r)",
+            borderRadius: "var(--radius)",
           }}>
             <div style={{ display: "flex", justifyContent: "space-between", alignItems: "baseline", marginBottom: 8 }}>
               <span style={{ fontSize: 11, color: STAGE_COLOR, fontFamily: "var(--font-mono)", fontWeight: 600 }}>
@@ -439,7 +434,7 @@ export const RvcModelStage: React.FC<RvcModelStageProps> = ({
             padding: "12px 16px",
             background: "color-mix(in oklch, var(--st-rendered) 8%, var(--bg-2))",
             border: "1px solid color-mix(in oklch, var(--st-rendered) 30%, var(--line-1))",
-            borderRadius: "var(--r)",
+            borderRadius: "var(--radius)",
             marginBottom: 12,
           }}>
             <div style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 8 }}>
@@ -451,8 +446,8 @@ export const RvcModelStage: React.FC<RvcModelStageProps> = ({
 
             <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "6px 16px" }}>
               <span style={metaRowStyle}>
-                <span style={metaLabelStyle}>Model file</span>
-                <span style={metaValueStyle}>{basename(modelInfo.pth_path)}</span>
+                <span style={metaLabelStyle}>Model</span>
+                <span style={metaValueStyle}>{basename(modelInfo.pth_path).replace(/\.pth$/i, "")}</span>
               </span>
               <span style={metaRowStyle}>
                 <span style={metaLabelStyle}>Size</span>
@@ -487,8 +482,8 @@ export const RvcModelStage: React.FC<RvcModelStageProps> = ({
         />
 
         <SliderRow
-          label="Index rate"
-          hint={'How hard takes are pulled toward the trained voice. 0.5 is the tested default: in the blind test it sounded as much like the character as 0.35 and kept delivery better.'}
+          label="Voice blend"
+          hint="Controls how strongly takes match the trained voice versus preserving original delivery. Default 0.50 balances likeness and expression."
           value={rvc.index_rate}
           min={0}
           max={1}
@@ -513,10 +508,8 @@ export const RvcModelStage: React.FC<RvcModelStageProps> = ({
       {/* ── Production toggle ── */}
       <div style={{
         marginBottom: 20,
-        padding: "12px 14px",
-        background: "var(--bg-2)",
-        border: "1px solid var(--line-1)",
-        borderRadius: "var(--r)",
+        paddingTop: 16,
+        borderTop: "1px solid var(--line-1)",
       }}>
         <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12 }}>
           <div>
@@ -524,8 +517,7 @@ export const RvcModelStage: React.FC<RvcModelStageProps> = ({
               Voice lock on production lines
             </div>
             <div style={{ fontSize: 10.5, color: "var(--fg-4)", lineHeight: 1.55 }}>
-              When on, {character.name}'s takes pass through this model after Breeze
-              (the locked take replaces the raw one). Off: Breeze's takes as they are.
+              When on, generated dialogue for {character.name} is automatically refined through this voice model.
             </div>
             <div style={{ display: "flex", gap: 14, marginTop: 8, fontSize: 11, color: modelInfo && rvc.enabled ? "var(--fg-2)" : "var(--fg-4)" }}>
               {([["calm", "Calm lines only (recommended)"], ["all", "Every line"]] as const).map(([v, label]) => (
@@ -543,7 +535,7 @@ export const RvcModelStage: React.FC<RvcModelStageProps> = ({
               ))}
             </div>
             <div style={{ fontSize: 10, color: "var(--fg-4)", marginTop: 4, lineHeight: 1.5 }}>
-              Calm skips lines whose text or direction whispers, sighs, laughs, cries, shouts or is afraid.
+              Calm skips lines whose text or direction whispers, sighs, laughs, cries, shouts, or is afraid.
             </div>
           </div>
           <label style={{
@@ -571,7 +563,7 @@ export const RvcModelStage: React.FC<RvcModelStageProps> = ({
           padding: "8px 12px",
           background: "color-mix(in oklch, var(--sfx) 8%, var(--bg-2))",
           border: "1px solid color-mix(in oklch, var(--sfx) 35%, var(--line-1))",
-          borderRadius: "var(--r)",
+          borderRadius: "var(--radius)",
           fontSize: 11,
           color: "var(--sfx)",
         }}>

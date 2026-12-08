@@ -153,7 +153,7 @@ const StageChip: React.FC<StageChipProps> = ({
         minWidth: 120,
         background: bg,
         border: `1px solid ${borderColor}`,
-        borderRadius: "var(--r)",
+        borderRadius: "var(--radius)",
         cursor: locked ? "not-allowed" : "pointer",
         opacity: locked ? 0.45 : 1,
         transition: "border-color 0.15s, background 0.15s, opacity 0.15s",
@@ -325,7 +325,7 @@ export const CharacterPipeline: React.FC<CharacterPipelineProps> = ({
       <button
         onClick={() => onToggleVoiceLock(!voiceLockOpen)}
         aria-expanded={voiceLockOpen}
-        title="Optional: an RVC model trained on the character's real lines, applied to calm lines after Breeze. Most characters don't need it."
+        title="Optional: a custom voice model trained on the character's recordings, applied to calm lines for tighter consistency. Most characters don't need it."
         style={{
           marginLeft: voiceLockOpen ? 8 : "auto",
           padding: "4px 6px",

@@ -187,7 +187,7 @@ export function ServerSetupPanel({
             background: `color-mix(in oklch, ${accent} 10%, transparent)`,
           }}
         >
-          {phase === "running" ? "Installing..." : buttonLabel}
+          {phase === "running" ? "Installing…" : buttonLabel}
         </button>
         <span style={{ fontSize: 10.5, color: "var(--fg-4)" }}>
           {detail}
@@ -223,7 +223,7 @@ export function ServerSetupPanel({
               }}
             >
               <span style={{ flexShrink: 0 }}>
-                {line.error ? "x" : line.done ? "ok" : ">"}
+                {line.error ? "✕" : line.done ? "✓" : "›"}
               </span>
               <span style={{ wordBreak: "break-word" }}>{line.label}</span>
             </div>

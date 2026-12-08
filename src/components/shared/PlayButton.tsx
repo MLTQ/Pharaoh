@@ -8,9 +8,9 @@ interface PlayButtonProps {
 }
 
 export const PlayButton: React.FC<PlayButtonProps> = ({ path, size = 14 }) => {
-  const { playing, toggle } = useAudioStore();
+  const active = useAudioStore((s) => path !== null && s.playing === path);
+  const toggle = useAudioStore((s) => s.toggle);
   if (!path) return null;
-  const active = playing === path;
   return (
     <button
       className="btn btn-sm"

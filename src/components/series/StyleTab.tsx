@@ -49,7 +49,7 @@ export const StyleTab: React.FC<{ series: Series; episodes: Project[]; patch: (p
         {st.golden.length === 0 ? (
           <Empty>No golden scenes.</Empty>
         ) : st.golden.map((g, i) => (
-          <div key={i} style={{ padding: 14, border: "1px solid var(--line-1)", borderRadius: 4, background: "var(--bg-2)", marginBottom: 10 }}>
+          <div key={i} style={{ padding: "16px 0", borderBottom: "1px solid var(--line-1)" }}>
             <TwoCol>
               <Field label="Title"><input className="input" value={g.title} onChange={(e) => setGolden(i, { title: e.target.value })} /></Field>
               <Field label="Why it works"><input className="input" value={g.note} onChange={(e) => setGolden(i, { note: e.target.value })} /></Field>

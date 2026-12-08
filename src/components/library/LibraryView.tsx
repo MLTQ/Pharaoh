@@ -24,6 +24,7 @@
  */
 
 import React, { useEffect, useMemo, useState } from "react";
+import { Icon } from "../shared/atoms";
 import { CharacterPipeline } from "../characters/CharacterPipeline";
 import { CorpusBuilder } from "../characters/CorpusBuilder";
 import { RvcModelStage } from "../characters/RvcModelStage";
@@ -348,7 +349,7 @@ export const LibraryView: React.FC<{
             alignItems: "center", justifyContent: "center",
             gap: 10, color: "var(--fg-4)",
           }}>
-            <span style={{ fontSize: 28, opacity: 0.25 }}>◎</span>
+            <Icon name="person" style={{ width: 28, height: 28, opacity: 0.25 }} />
             <span style={{ fontSize: 12 }}>
               {summaries.length === 0
                 ? "No characters in the library yet"
@@ -498,8 +499,7 @@ export const LibraryView: React.FC<{
                   fontSize: 10.5, color: "var(--fg-4)", fontFamily: "var(--font-mono)",
                   display: "flex", gap: 16, flexWrap: "wrap",
                 }}>
-                  <span>library_id: {character.library_id?.slice(0, 8) ?? "—"}</span>
-                  <span>updated: {formatRelative(character.library_version ?? selectedSummary.library_version)}</span>
+                  <span>Updated {formatRelative(character.library_version ?? selectedSummary.library_version)}</span>
                 </div>
               )}
             </div>

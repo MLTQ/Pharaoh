@@ -163,7 +163,7 @@ export const RecordingClips: React.FC<{
       </div>
 
       {showRecipe && (
-        <div style={{ border: "1px solid var(--line-2)", borderRadius: "var(--r)", padding: "8px 10px", marginBottom: 8, background: "var(--bg-2)" }}>
+        <div style={{ border: "1px solid var(--line-2)", borderRadius: "var(--radius)", padding: "8px 10px", marginBottom: 8, background: "var(--bg-2)" }}>
           <div style={{ fontSize: 10.5, color: "var(--fg-4)", marginBottom: 6, lineHeight: 1.5 }}>
             Blend the seven emotions the reader knows (negative = avoid), then shape the delivery against this
             character's own average. {recipe ? "Edited — save to keep it." : first?.recipe ? `Built-in recipe for "${emotion}".` : `No built-in recipe for "${emotion}" — set one here.`}
@@ -203,7 +203,7 @@ export const RecordingClips: React.FC<{
         const status = tagging[s.importId];
         const readButton = (label: string) => !status && (
           <button className="btn btn-sm" onClick={() => void tagEmotions(s.importId, s.name)}
-                  title="Tag every line of dialogue in this recording with emotion and delivery (runs on the dissect server; a few minutes for a whole audiobook)">
+                  title="Analyze every line of dialogue in this recording for emotion and delivery (may take a few minutes for a long recording)">
             {label}
           </button>
         );
@@ -213,17 +213,17 @@ export const RecordingClips: React.FC<{
             {r && typeof r !== "string" && !r.tagged && (
               <div style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 11, color: "var(--fg-3)" }}>
                 <span style={{ flex: 1 }}>
-                  {status ? `Reading emotions in ${s.name} — ${status}` : `${s.name} hasn't had its emotions read yet.`}
+                  {status ? `Reading emotions in ${s.name} — ${status}` : `${s.name} hasn't been analyzed for emotions yet.`}
                 </span>
-                {readButton("Read emotions")}
+                {readButton("Analyze emotions")}
               </div>
             )}
             {r && typeof r !== "string" && r.tagged && r.needs_update && (
               <div style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 10.5, color: "var(--fg-4)", marginBottom: 4 }}>
                 <span style={{ flex: 1 }}>
-                  {status ? `Re-reading ${s.name} — ${status}` : "Read before delivery and “≈ more like this” existed — recipes use emotions only."}
+                  {status ? `Re-analyzing ${s.name} — ${status}` : "Re-analyze to enable delivery matching and similar-clip search."}
                 </span>
-                {readButton("Re-read")}
+                {readButton("Re-analyze")}
               </div>
             )}
             {r && typeof r !== "string" && r.tagged && !r.recipe && (

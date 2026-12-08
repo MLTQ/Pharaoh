@@ -304,18 +304,14 @@ const DraggableClip: React.FC<DraggableClipProps> = ({
   const [trimDeltaPx, setTrimDeltaPx] = useState(0);
   const [trimming, setTrimming] = useState(false);
 
-  // Peaks / waveform
+  // Peaks / waveform — subscribe only to this clip's cache entry (O(1)).
+  const peaks = usePeaksStore((s) => (audioPath ? s.cache[`${audioPath}|120`] ?? null : null));
   const fetchPeaks = usePeaksStore((s) => s.fetchPeaks);
-  const peaksPeek = usePeaksStore((s) => s.peek);
-  const peaksCache = usePeaksStore((s) => s.cache);
-  const [peaks, setPeaks] = useState<number[] | null>(null);
 
   useEffect(() => {
-    if (!audioPath) return;
-    const cached = peaksPeek(audioPath, 120);
-    if (cached) { setPeaks(cached); return; }
-    fetchPeaks(audioPath, 120).then(setPeaks).catch(() => {});
-  }, [audioPath, peaksCache, fetchPeaks, peaksPeek]);
+    if (!audioPath || peaks) return;
+    fetchPeaks(audioPath, 120).catch(() => {});
+  }, [audioPath, peaks, fetchPeaks]);
 
   // Gain envelope local state
   const [envelope, setEnvelope] = useState<EnvelopePoint[]>(gainEnvelope);
@@ -457,6 +453,30 @@ const DraggableClip: React.FC<DraggableClipProps> = ({
   );
 };
 
+// ── Direct-DOM Playhead ──────────────────────────────────────────────────────
+// Updates style.transform directly via audioStore.subscribe so 60 Hz playback
+// triggers zero React re-renders in CompositionView or DraggableClip.
+
+const TimelinePlayhead: React.FC<{ pxPerSec: number; parkedSec: number }> = ({ pxPerSec, parkedSec }) => {
+  const ref = useRef<HTMLDivElement>(null);
+  const playing = useAudioStore((s) => s.playing !== null);
+
+  useEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    const sec = playing ? useAudioStore.getState().position : parkedSec;
+    el.style.transform = `translateX(${sec * pxPerSec}px)`;
+    if (!playing) return;
+    return useAudioStore.subscribe((state) => {
+      if (ref.current) {
+        ref.current.style.transform = `translateX(${state.position * pxPerSec}px)`;
+      }
+    });
+  }, [playing, pxPerSec, parkedSec]);
+
+  return <div ref={ref} className="playhead" style={{ left: 0, willChange: "transform" }} />;
+};
+
 // ── Props ────────────────────────────────────────────────────────────────────
 
 interface CompositionViewProps {
@@ -508,8 +528,16 @@ export const CompositionView: React.FC<CompositionViewProps> = ({
   >(null);
   const tracksRowsRef = useRef<HTMLDivElement | null>(null);
 
-  const { realProjectId, activeSceneSlug, characters, projectsDir } = useProjectStore();
-  const { jobs } = useJobStore();
+  const realProjectId = useProjectStore((s) => s.realProjectId);
+  const activeSceneSlug = useProjectStore((s) => s.activeSceneSlug);
+  const characters = useProjectStore((s) => s.characters);
+  const projectsDir = useProjectStore((s) => s.projectsDir);
+  const completedSceneJobsKey = useJobStore((s) =>
+    s.jobs
+      .filter((job) => job.scene_slug === activeSceneSlug && job.status === "complete")
+      .map((job) => `${job.id}:${job.output_path ?? ""}`)
+      .join("|"),
+  );
 
   // ── Script rows ──────────────────────────────────────────────────────────
 
@@ -524,15 +552,7 @@ export const CompositionView: React.FC<CompositionViewProps> = ({
     } else {
       setScriptRows([]);
     }
-  }, [
-    realProjectId,
-    activeSceneSlug,
-    scene.no,
-    jobs
-      .filter((job) => job.scene_slug === activeSceneSlug && job.status === "complete")
-      .map((job) => `${job.id}:${job.output_path ?? ""}`)
-      .join("|"),
-  ]);
+  }, [realProjectId, activeSceneSlug, scene.no, completedSceneJobsKey]);
 
   useEffect(() => {
     const refreshScript = () => {
@@ -578,6 +598,14 @@ export const CompositionView: React.FC<CompositionViewProps> = ({
     const merged = { ...(existing?.fields ?? {}), ...(patch as Record<string, string>) };
     const timer = setTimeout(() => flushRowWrite(i), 500);
     pendingWritesRef.current.set(i, { timer, fields: merged });
+  };
+
+  const handleReorderRows = (reordered: ScriptRow[]) => {
+    flushAllPendingWrites();
+    setScriptRows(reordered);
+    if (!realProjectId || !activeSceneSlug) return;
+    writeScript({ projectId: realProjectId, sceneSlug: activeSceneSlug, rows: reordered })
+      .catch((e) => reportError("Script save failed", e, { id: "script-save-failed" }));
   };
 
   // Flush on scene switch and unmount so no edit is ever lost
@@ -864,23 +892,27 @@ export const CompositionView: React.FC<CompositionViewProps> = ({
 
   // ── Playhead scrub & spacebar ─────────────────────────────────────────────
 
-  const { playing, position, play: playAudio, stop: stopAudio } = useAudioStore();
+  const playing = useAudioStore((s) => s.playing);
+  const playAudio = useAudioStore((s) => s.play);
+  const stopAudio = useAudioStore((s) => s.stop);
+  const seekAudio = useAudioStore((s) => s.seek);
 
   // parkedSec: where the playhead sits when nothing is playing.
-  // It updates live from position while playing, and gets locked in place on stop.
+  // While playing, TimelinePlayhead moves directly via audioStore.subscribe;
+  // parkedSec is only updated on scrub or when playback stops.
   const [parkedSec, setParkedSec] = useState(0);
   const parkedSecRef = useRef(0);           // readable in event callbacks without stale closure
   const isScrubbing = useRef(false);
 
-  // Keep parked position in sync with playback position
+  // Snapshot position once when playback stops (0 renders while playing).
   useEffect(() => {
-    if (playing) {
-      parkedSecRef.current = position;
-      setParkedSec(position);
-    }
-  }, [playing, position]);
-
-  const playheadSec = playing ? position : parkedSec;
+    return useAudioStore.subscribe((state, prev) => {
+      if (prev.playing && !state.playing && prev.position > 0) {
+        parkedSecRef.current = prev.position;
+        setParkedSec(prev.position);
+      }
+    });
+  }, []);
 
   // The active scene's render path (may not exist yet if never rendered)
   const activeRenderPath = realProjectId && activeSceneSlug && projectsDir
@@ -903,9 +935,9 @@ export const CompositionView: React.FC<CompositionViewProps> = ({
     const sec = secFromRulerEvent(e);
     parkedSecRef.current = sec;
     setParkedSec(sec);
-    // If currently playing, seek immediately
+    // If currently playing, seek in-place without recreating <audio>
     if (playing) {
-      playAudio(playing, sec).catch(() => {});
+      seekAudio(sec);
     }
   };
 
@@ -915,7 +947,7 @@ export const CompositionView: React.FC<CompositionViewProps> = ({
     parkedSecRef.current = sec;
     setParkedSec(sec);
     if (playing) {
-      playAudio(playing, sec).catch(() => {});
+      seekAudio(sec);
     }
   };
 
@@ -935,10 +967,10 @@ export const CompositionView: React.FC<CompositionViewProps> = ({
       if (e.code === "Space") {
         e.preventDefault();
         if (playing) {
-          const pos = parkedSecRef.current;
-          stopAudio();
-          setParkedSec(pos);
+          const pos = useAudioStore.getState().position;
           parkedSecRef.current = pos;
+          setParkedSec(pos);
+          stopAudio();
         } else if (activeRenderPath) {
           playAudio(activeRenderPath, parkedSecRef.current).catch((e) => reportError("Playback failed", e, { id: "playback-failed" }));
         }
@@ -947,7 +979,7 @@ export const CompositionView: React.FC<CompositionViewProps> = ({
       if (e.code === "Home") {
         e.preventDefault();
         setParkedSec(0); parkedSecRef.current = 0;
-        if (playing) playAudio(playing, 0).catch((e) => reportError("Playback failed", e, { id: "playback-failed" }));
+        if (playing) seekAudio(0);
       }
 
       if (e.code === "End") {
@@ -958,21 +990,23 @@ export const CompositionView: React.FC<CompositionViewProps> = ({
 
       if (e.code === "ArrowLeft") {
         e.preventDefault();
-        const next = Math.max(0, parkedSecRef.current - 5);
+        const base = playing ? useAudioStore.getState().position : parkedSecRef.current;
+        const next = Math.max(0, base - 5);
         setParkedSec(next); parkedSecRef.current = next;
-        if (playing) playAudio(playing, next).catch((e) => reportError("Playback failed", e, { id: "playback-failed" }));
+        if (playing) seekAudio(next);
       }
 
       if (e.code === "ArrowRight") {
         e.preventDefault();
-        const next = Math.min(TOTAL_SEC, parkedSecRef.current + 5);
+        const base = playing ? useAudioStore.getState().position : parkedSecRef.current;
+        const next = Math.min(TOTAL_SEC, base + 5);
         setParkedSec(next); parkedSecRef.current = next;
-        if (playing) playAudio(playing, next).catch((e) => reportError("Playback failed", e, { id: "playback-failed" }));
+        if (playing) seekAudio(next);
       }
     };
     window.addEventListener("keydown", handleKey);
     return () => window.removeEventListener("keydown", handleKey);
-  }, [playing, activeRenderPath, playAudio, stopAudio]);
+  }, [playing, activeRenderPath, playAudio, stopAudio, seekAudio]);
 
   useEffect(() => {
     setTitleDraft(scene.title);
@@ -1005,10 +1039,10 @@ export const CompositionView: React.FC<CompositionViewProps> = ({
     if (!path) return;
 
     if (playing === path) {
-      const pos = parkedSecRef.current;
-      stopAudio();
-      setParkedSec(pos);
+      const pos = useAudioStore.getState().position;
       parkedSecRef.current = pos;
+      setParkedSec(pos);
+      stopAudio();
       return;
     }
 
@@ -1041,7 +1075,7 @@ export const CompositionView: React.FC<CompositionViewProps> = ({
           <Icon name="pyramid" style={{ width: 16, height: 16 }} />
         </button>
         <div className="comp-title-block" style={{ flex: 1, minWidth: 0 }}>
-          <span className="scene-no">SCENE {scene.no} · REV.{scene.rev}</span>
+          <span className="scene-no">SCENE {scene.no}</span>
           {editingTitle ? (
             <input
               className="input"
@@ -1091,11 +1125,10 @@ export const CompositionView: React.FC<CompositionViewProps> = ({
           ))}
         </div>
         <div className="comp-header-actions">
-          <button className="btn"><Icon name="sparkle" style={{ width: 14, height: 14 }} /> Agent assist</button>
           <button
             className="btn"
             disabled={!realProjectId || !activeSceneSlug || layingOut}
-            title="Place the scene's generated rows on the timeline in script order (lines with short gaps, effects where cued, beds under the scene). Rows you've placed stay put — ⌥-click to re-place everything."
+            title="Place generated cues in script order (⌥-click to re-place all)"
             onClick={async (e) => {
               if (!realProjectId || !activeSceneSlug) return;
               const replace = e.altKey;
@@ -1117,7 +1150,7 @@ export const CompositionView: React.FC<CompositionViewProps> = ({
             value={targetLufs}
             onChange={(e) => setTargetLufs(Number(e.target.value))}
             disabled={renderState === "rendering"}
-            title="Master target loudness — applied by loudnorm + alimiter on render"
+            title="Master target loudness applied on render"
             style={{
               background: "var(--bg-2)",
               color: "var(--fg-1)",
@@ -1137,7 +1170,7 @@ export const CompositionView: React.FC<CompositionViewProps> = ({
           </select>
           {renderState === "done" && renderPath ? (
             <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
-              <span style={{ fontFamily: "var(--font-mono)", fontSize: 10, color: "var(--st-rendered)" }}>render.wav</span>
+              <span style={{ fontFamily: "var(--font-mono)", fontSize: 10, color: "var(--st-rendered)" }}>Scene render</span>
               <PlayButton path={renderPath} size={13} />
               <button className="btn btn-primary" onClick={handleRender}>
                 <Icon name="download" style={{ width: 14, height: 14 }} /> Re-render
@@ -1155,7 +1188,7 @@ export const CompositionView: React.FC<CompositionViewProps> = ({
               className="btn btn-primary"
               onClick={handleRender}
               disabled={!realProjectId || renderState === "rendering"}
-              title={!realProjectId ? "Open a real project to render" : undefined}
+              title={!realProjectId ? "Open a project to render" : undefined}
             >
               <Icon name="download" style={{ width: 14, height: 14 }} />
               {renderState === "rendering" ? "Rendering…" : "Render scene"}
@@ -1230,6 +1263,7 @@ export const CompositionView: React.FC<CompositionViewProps> = ({
               onAdd={handleAddRow}
               onDelete={handleDeleteRow}
               onUpdate={handleUpdateRow}
+              onReorder={handleReorderRows}
             />
           </div>
         )}
@@ -1247,13 +1281,8 @@ export const CompositionView: React.FC<CompositionViewProps> = ({
         >
           <div className="tracks-head">
             <div className="tracks-time">
-              <span>
-                TRACKS · {activeTracks.length}
-                {realProjectId && scriptRows.length > 0 && (
-                  <span style={{ marginLeft: 6, fontFamily: "var(--font-mono)", fontSize: 8, color: "var(--st-rendered)", textTransform: "uppercase", letterSpacing: "0.06em" }}>live</span>
-                )}
-              </span>
-              <span style={{ display: "inline-flex", gap: 2, marginLeft: 8 }}>
+              <span>TRACKS · {activeTracks.length}</span>
+              <span style={{ display: "inline-flex", gap: 2, marginLeft: "auto" }}>
                 <button
                   className="btn btn-sm"
                   title="Zoom out (Ctrl+scroll)"
@@ -1269,13 +1298,8 @@ export const CompositionView: React.FC<CompositionViewProps> = ({
               </span>
             </div>
             {activeTracks.map((t) => (
-              <div key={t.id} className={`track-label ${t.kind}`}>
+              <div key={t.id} className={`track-label ${t.kind}`} style={{ justifyContent: "center" }}>
                 <div className="name">{t.name}</div>
-                <div className="track-controls">
-                  <button className="track-btn">M</button>
-                  <button className="track-btn">S</button>
-                  <button className="track-btn">REC</button>
-                </div>
               </div>
             ))}
           </div>
@@ -1387,8 +1411,7 @@ export const CompositionView: React.FC<CompositionViewProps> = ({
                   ))}
                 </div>
               ))}
-              <div className="playhead" style={{ left: playheadSec * pxPerSec }} />
-              <div className="agent-marker" style={{ left: 96 * pxPerSec }} title="Agent suggestion: insert breath" />
+              <TimelinePlayhead pxPerSec={pxPerSec} parkedSec={parkedSec} />
             </div>
           </div>
         </div>

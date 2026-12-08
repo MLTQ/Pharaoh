@@ -80,13 +80,13 @@ export const CastMatchBanner: React.FC<{ projectId: string; castKey: string; onC
               <span style={{ color: "var(--fg-3)" }}>{m.from_name}</span>
               <span style={{ color: "var(--fg-4)" }}>→</span>
               <span style={{ color: "var(--fg-1)" }}>{m.into_name}</span>
-              <span style={{ color: "var(--fg-4)", fontFamily: "var(--font-mono)", fontSize: 10 }}>{m.speaker_id} · {m.lines} lines</span>
+              <span style={{ color: "var(--fg-4)", fontFamily: "var(--font-mono)", fontSize: 10 }}>{m.lines} {m.lines === 1 ? "line" : "lines"}</span>
             </React.Fragment>
           ))}
         </div>
       )}
       {open && <div style={{ marginTop: 6, fontSize: 10.5, color: "var(--fg-4)" }}>
-        Matched by dissected speaker. Merging moves the lines (script rows, Fountain, scene casts) and removes the unnamed character; its audio stays on disk. {lines} lines selected.
+        Matched by voice. Merging moves all lines across scenes and scripts and removes the unnamed character; its audio stays on disk. {lines} lines selected.
       </div>}
     </div>
   );

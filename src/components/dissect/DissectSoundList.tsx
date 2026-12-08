@@ -27,7 +27,8 @@ function fmt(s: number): string {
 export const SpanPlayButton: React.FC<{ importId: string; stem: string; start: number; end: number }> = ({
   importId, stem, start, end,
 }) => {
-  const { playing, toggle } = useAudioStore();
+  const playing = useAudioStore((s) => s.playing);
+  const toggle = useAudioStore((s) => s.toggle);
   const [path, setPath] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const active = path !== null && playing === path;

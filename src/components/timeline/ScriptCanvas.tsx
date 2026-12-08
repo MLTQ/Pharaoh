@@ -30,19 +30,8 @@ const ALL_TYPES: TrackType[] = ["DIALOGUE", "SFX", "BED", "MUSIC", "DIRECTION"];
 
 type CardStatus = "draft" | "generating" | "ready" | "placed";
 
-function rowStatus(
-  row: ScriptRow,
-  rowIndex: number,
-  sceneSlug: string | null,
-  jobs: ReturnType<typeof useJobStore.getState>["jobs"],
-): CardStatus {
-  if (sceneSlug) {
-    const running = jobs.find(
-      (j) => j.scene_slug === sceneSlug && j.row_index === rowIndex &&
-             (j.status === "running" || j.status === "pending"),
-    );
-    if (running) return "generating";
-  }
+function rowStatus(row: ScriptRow, isGenerating: boolean): CardStatus {
+  if (isGenerating) return "generating";
   if (row.file && row.start_ms) return "placed";
   if (row.file) return "ready";
   return "draft";
@@ -72,6 +61,7 @@ export interface ScriptCanvasProps {
   onAdd:    (row: ScriptRow) => void;
   onDelete: (i: number) => void;
   onUpdate: (i: number, patch: Partial<ScriptRow>) => void;
+  onReorder?: (rows: ScriptRow[]) => void;
 }
 
 // ── ScriptCard ─────────────────────────────────────────────────────────────
@@ -96,14 +86,19 @@ const ScriptCard: React.FC<ScriptCardProps> = ({
   onDelete, onUpdate, onGenerate, onPlace,
   onDragStart, onDragOver, onDrop, onDragEnd,
 }) => {
-  const { jobs } = useJobStore();
+  const isGenerating = useJobStore((s) =>
+    sceneSlug != null && s.jobs.some(
+      (j) => j.scene_slug === sceneSlug && j.row_index === rowIndex &&
+             (j.status === "running" || j.status === "pending"),
+    ),
+  );
   const [editingPrompt, setEditingPrompt] = useState(false);
   const [promptDraft, setPromptDraft] = useState(row.prompt);
   const editRef = useRef<HTMLTextAreaElement>(null);
   const [comparing, setComparing] = useState(false);
   const realProjectId = useProjectStore((s) => s.realProjectId);
 
-  const status = rowStatus(row, rowIndex, sceneSlug, jobs);
+  const status = rowStatus(row, isGenerating);
   const isDirection = row.type === "DIRECTION";
   const typeColor = TYPE_COLOR[row.type] ?? "var(--fg-3)";
 
@@ -120,14 +115,10 @@ const ScriptCard: React.FC<ScriptCardProps> = ({
       onDrop={onDrop}
       onDragEnd={onDragEnd}
       style={{
-        margin: "0 10px 6px",
-        borderRadius: 3,
-        border: isDragOver
-          ? "1px solid var(--fg-0)"
-          : isDirection
-          ? "1px solid transparent"
-          : "1px solid var(--line-1)",
-        background: isDirection ? "transparent" : "var(--bg-2)",
+        padding: isDirection ? "6px 12px" : "10px 12px",
+        borderBottom: "1px solid var(--line-1)",
+        borderTop: isDragOver ? "2px solid var(--fg-0)" : "2px solid transparent",
+        background: isDirection ? "transparent" : "transparent",
         cursor: "grab",
         transition: "border-color 0.1s",
       }}
@@ -135,8 +126,7 @@ const ScriptCard: React.FC<ScriptCardProps> = ({
       {/* Card header */}
       <div style={{
         display: "flex", alignItems: "center", gap: 6,
-        padding: isDirection ? "4px 8px" : "6px 8px",
-        borderBottom: isDirection ? "none" : "1px solid var(--line-1)",
+        marginBottom: isDirection ? 2 : 6,
       }}>
         {/* Type badge */}
         <span style={{
@@ -152,7 +142,7 @@ const ScriptCard: React.FC<ScriptCardProps> = ({
         {/* Character (DIALOGUE only) */}
         {!isDirection && row.character && (
           <span style={{
-            fontFamily: "var(--font-mono)", fontSize: 9, color: typeColor,
+            fontFamily: "var(--font-mono)", fontSize: 9.5, color: typeColor,
             letterSpacing: "0.04em", flexShrink: 0,
           }}>
             {row.character}
@@ -188,7 +178,7 @@ const ScriptCard: React.FC<ScriptCardProps> = ({
           />
         )}
 
-        {/* Status dot */}
+        {/* Status */}
         {!isDirection && (
           <span style={{
             fontFamily: "var(--font-mono)", fontSize: 8.5, letterSpacing: "0.05em",
@@ -207,13 +197,13 @@ const ScriptCard: React.FC<ScriptCardProps> = ({
             color: "var(--fg-4)", fontSize: 13, lineHeight: 1,
             padding: "0 2px", flexShrink: 0, opacity: 0.5,
           }}
-          title="Delete row"
+          title="Delete cue"
         >×</button>
       </div>
 
       {/* Prompt text */}
       {!isDirection ? (
-        <div style={{ padding: "6px 8px" }}>
+        <div>
           {editingPrompt ? (
             <>
             <textarea
@@ -224,9 +214,9 @@ const ScriptCard: React.FC<ScriptCardProps> = ({
               onBlur={commitPrompt}
               onKeyDown={(e) => { if (e.key === "Escape") { setEditingPrompt(false); setPromptDraft(row.prompt); } }}
               style={{
-                width: "100%", background: "var(--bg-1)", border: "1px solid var(--tts)",
+                width: "100%", background: "var(--bg-0)", border: "1px solid var(--tts)",
                 borderRadius: 2, color: "var(--fg-0)", fontFamily: "inherit",
-                fontSize: 11.5, lineHeight: 1.5, padding: "4px 6px", resize: "vertical",
+                fontSize: 12, lineHeight: 1.5, padding: "5px 7px", resize: "vertical",
                 minHeight: 48, outline: "none",
               }}
             />
@@ -240,21 +230,18 @@ const ScriptCard: React.FC<ScriptCardProps> = ({
             <div
               onClick={() => { setPromptDraft(row.prompt); setEditingPrompt(true); }}
               style={{
-                fontSize: 11.5, color: row.prompt ? "var(--fg-1)" : "var(--fg-4)",
+                fontSize: 12, color: row.prompt ? "var(--fg-1)" : "var(--fg-4)",
                 lineHeight: 1.5, cursor: "text",
                 fontStyle: row.prompt ? "normal" : "italic",
               }}
             >
-              {row.prompt || "Click to add prompt…"}
+              {row.prompt || "Click to add line…"}
             </div>
           )}
         </div>
       ) : (
         /* Direction: just the prompt, italic, compact */
-        <div
-          onClick={() => { setPromptDraft(row.prompt); setEditingPrompt(true); }}
-          style={{ padding: "2px 8px 4px" }}
-        >
+        <div onClick={() => { setPromptDraft(row.prompt); setEditingPrompt(true); }}>
           {editingPrompt ? (
             <input
               autoFocus
@@ -286,8 +273,7 @@ const ScriptCard: React.FC<ScriptCardProps> = ({
       {/* Actions */}
       {!isDirection && (
         <div style={{
-          display: "flex", gap: 6, padding: "6px 8px",
-          borderTop: "1px solid var(--line-1)",
+          display: "flex", alignItems: "center", gap: 6, marginTop: 8,
         }}>
           {status === "draft" || status === "generating" ? (
             <button
@@ -295,20 +281,20 @@ const ScriptCard: React.FC<ScriptCardProps> = ({
               onClick={onGenerate}
               disabled={status === "generating"}
               style={{
-                fontSize: 9.5, padding: "2px 8px",
+                fontSize: 10.5, padding: "2px 8px",
                 background: `color-mix(in oklch, ${typeColor} 10%, transparent)`,
                 borderColor: `color-mix(in oklch, ${typeColor} 40%, transparent)`,
                 color: typeColor,
               }}
             >
-              {status === "generating" ? "generating…" : "Generate →"}
+              {status === "generating" ? "Generating…" : "Generate →"}
             </button>
           ) : status === "ready" ? (
             <button
               className="btn btn-sm"
               onClick={onPlace}
               style={{
-                fontSize: 9.5, padding: "2px 8px",
+                fontSize: 10.5, padding: "2px 8px",
                 background: "color-mix(in oklch, var(--st-rendered) 10%, transparent)",
                 borderColor: "color-mix(in oklch, var(--st-rendered) 40%, transparent)",
                 color: "var(--st-rendered)",
@@ -526,9 +512,9 @@ const TableReadButton: React.FC<{ rows: ScriptRow[] }> = ({ rows }) => {
 };
 
 export const ScriptCanvas: React.FC<ScriptCanvasProps> = ({
-  rows, characters, sceneNo, sceneSlug, onAdd, onDelete, onUpdate,
+  rows, characters, sceneNo, sceneSlug, onAdd, onDelete, onUpdate, onReorder,
 }) => {
-  const { setView } = useUiStore();
+  const setView = useUiStore((s) => s.setView);
   const [addingRow, setAddingRow] = useState(false);
   const [dragIndex, setDragIndex] = useState<number | null>(null);
   const [dragOverIndex, setDragOverIndex] = useState<number | null>(null);
@@ -552,7 +538,7 @@ export const ScriptCanvas: React.FC<ScriptCanvasProps> = ({
       // Custom MIME so the timeline can distinguish script-row drags from
       // arbitrary OS drags. Plain text/plain fallback for paste-type tooling.
       e.dataTransfer.setData("application/x-pharaoh-script-row", payload);
-      e.dataTransfer.setData("text/plain", `script row ${i + 1}`);
+      e.dataTransfer.setData("text/plain", `script cue ${i + 1}`);
       e.dataTransfer.effectAllowed = "copyMove";
     }
   };
@@ -565,12 +551,15 @@ export const ScriptCanvas: React.FC<ScriptCanvasProps> = ({
     const reordered = [...rows];
     const [moved] = reordered.splice(dragIndex, 1);
     reordered.splice(targetIndex, 0, moved);
-    // Commit reordered by deleting all and re-adding — simpler: update all rows
-    reordered.forEach((row, i) => {
-      if (JSON.stringify(row) !== JSON.stringify(rows[i])) {
-        onUpdate(i, row);
-      }
-    });
+    if (onReorder) {
+      onReorder(reordered);
+    } else {
+      reordered.forEach((row, i) => {
+        if (JSON.stringify(row) !== JSON.stringify(rows[i])) {
+          onUpdate(i, row);
+        }
+      });
+    }
     setDragIndex(null);
     setDragOverIndex(null);
   };
@@ -614,29 +603,29 @@ export const ScriptCanvas: React.FC<ScriptCanvasProps> = ({
             className="btn btn-sm"
             onClick={() => setAddingRow(true)}
             style={{ padding: "2px 8px", fontSize: 13, lineHeight: 1 }}
-            title="Add row"
+            title="Add cue"
           >
             +
           </button>
         </div>
       </div>
 
-      {/* Rows */}
-      <div style={{ flex: 1, overflowY: "auto", paddingTop: 6 }}>
+      {/* Cues */}
+      <div style={{ flex: 1, overflowY: "auto" }}>
         {rows.length === 0 && !addingRow && (
           <div style={{
             margin: "24px 16px", padding: 16,
             border: "1px dashed var(--line-2)", borderRadius: 3,
             textAlign: "center", fontSize: 11, color: "var(--fg-4)", lineHeight: 1.6,
           }}>
-            No script rows yet.
+            No script cues yet.
             <br />
             <button
               className="btn btn-sm"
               onClick={() => setAddingRow(true)}
               style={{ marginTop: 8 }}
             >
-              + Add first row
+              + Add first cue
             </button>
           </div>
         )}

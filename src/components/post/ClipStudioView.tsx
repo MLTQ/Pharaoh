@@ -3,8 +3,8 @@ import { Icon, PeaksWave, Wave } from "../shared/atoms";
 import { PlayButton } from "../shared/PlayButton";
 import { deriveSlug, useProjectStore } from "../../store/projectStore";
 import { useAudioStore } from "../../store/audioStore";
+import { usePeaksStore } from "../../store/peaksStore";
 import {
-  getWaveformPeaks,
   getWindowPeaks,
   importAudioAsset,
   listGeneratedAudioAssets,
@@ -84,6 +84,13 @@ function curveName(amount: number, reverse = false): string {
   return "tri";
 }
 
+function curveLabel(amount: number, reverse = false): string {
+  const normalized = reverse ? -amount : amount;
+  if (normalized > 0.35) return "Sine";
+  if (normalized < -0.35) return "Quadratic";
+  return "Linear";
+}
+
 // Above this zoom level we fetch high-res window peaks from the backend instead
 // of slicing the full-file peaks, so the display stays sharp at high zoom.
 const WINDOW_PEAKS_ZOOM_THRESHOLD = 4;
@@ -159,49 +166,46 @@ const CropWaveform: React.FC<CropWaveformProps> = ({
 
   // ── Window peaks (high-zoom) ──────────────────────────────────────────────
   // At low zoom we slice the full-file peaks in JS — cheap & instant.
-  // At high zoom (>= WINDOW_PEAKS_ZOOM_THRESHOLD) we ask the backend for
-  // peaks scoped to exactly [visibleStartMs, visibleEndMs] so each pixel maps
-  // to a distinct audio frame regardless of how deep the zoom is.
-  const [windowPeaks, setWindowPeaks] = useState<number[] | null>(null);
+  // At high zoom (>= WINDOW_PEAKS_ZOOM_THRESHOLD) we debounce backend window
+  // peak fetches by 120 ms so wheel/pan stays responsive with instant low-res
+  // sliced peaks during motion and sharp peaks once settled.
+  const [windowPeaksState, setWindowPeaksState] = useState<{ key: string; peaks: number[] } | null>(null);
   const windowPeaksKey = `${audioPath}:${Math.round(visibleStartMs)}:${Math.round(visibleEndMs)}`;
-  const windowPeaksKeyRef = useRef<string>("");
 
   useEffect(() => {
     if (!audioPath || !active || zoom < WINDOW_PEAKS_ZOOM_THRESHOLD) {
-      setWindowPeaks(null);
+      setWindowPeaksState(null);
       return;
     }
     const key = windowPeaksKey;
-    if (key === windowPeaksKeyRef.current) return; // already fetched / in flight
-    windowPeaksKeyRef.current = key;
-    // Fetch 2 400 peaks for the window (≈ 3.3× the 720 display bars, giving
-    // the downsampler plenty to work with at any zoom level up to ~100×).
-    getWindowPeaks(audioPath, visibleStartMs, visibleEndMs, 2400)
-      .then((next) => {
-        // Guard: only apply if the viewport hasn't moved since we fired
-        if (windowPeaksKeyRef.current === key) setWindowPeaks(next);
-      })
-      .catch(() => {});
-  }, [audioPath, active, zoom, windowPeaksKey]);
-
-  // Reset window peaks when zoom drops back below threshold or asset changes
-  useEffect(() => {
-    if (zoom < WINDOW_PEAKS_ZOOM_THRESHOLD) setWindowPeaks(null);
-  }, [zoom]);
+    if (windowPeaksState?.key === key) return;
+    let cancelled = false;
+    const timer = window.setTimeout(() => {
+      getWindowPeaks(audioPath, visibleStartMs, visibleEndMs, 2400)
+        .then((next) => {
+          if (!cancelled) setWindowPeaksState({ key, peaks: next });
+        })
+        .catch(() => {});
+    }, 120);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [audioPath, active, zoom, windowPeaksKey, visibleStartMs, visibleEndMs]);
 
   const visiblePeaks = useMemo(() => {
     if (!active) return null;
-    // High-zoom path: use freshly-fetched window peaks (already scoped to the
-    // visible range, so just normalize to display width).
-    if (zoom >= WINDOW_PEAKS_ZOOM_THRESHOLD && windowPeaks) {
-      return normalizePeaksForDisplay(windowPeaks, 720);
+    // High-zoom path: use freshly-fetched window peaks once they match the
+    // settled viewport; during active motion fall back to instant sliced peaks.
+    if (zoom >= WINDOW_PEAKS_ZOOM_THRESHOLD && windowPeaksState?.key === windowPeaksKey) {
+      return normalizePeaksForDisplay(windowPeaksState.peaks, 720);
     }
-    // Low-zoom path: slice the full-file peaks array in JS.
+    // Low-zoom / in-motion path: slice the full-file peaks array in JS.
     if (!peaks) return null;
     const startIndex = Math.floor((visibleStartMs / duration) * peaks.length);
     const endIndex = Math.max(startIndex + 1, Math.ceil((visibleEndMs / duration) * peaks.length));
     return normalizePeaksForDisplay(peaks.slice(startIndex, endIndex), 720);
-  }, [peaks, windowPeaks, active, zoom, visibleStartMs, visibleEndMs, duration]);
+  }, [peaks, windowPeaksState, windowPeaksKey, active, zoom, visibleStartMs, visibleEndMs, duration]);
   const fadeInMidPct = (startPct + fadeInEndPct) / 2;
   const fadeOutMidPct = (fadeOutStartPct + endPct) / 2;
   const fadeInCurveYPct = clamp(52 - fadeInCurve * 28, 20, 82);
@@ -378,7 +382,7 @@ const CropWaveform: React.FC<CropWaveformProps> = ({
                 minWidth: 2,
                 borderRadius: 0,
                 background: color,
-                boxShadow: `0 0 0 1px rgba(0,0,0,0.65), 0 0 5px ${color}`,
+                boxShadow: "0 0 0 1px rgba(0,0,0,0.65)",
                 opacity: 0.85,
               }}
             />
@@ -390,7 +394,6 @@ const CropWaveform: React.FC<CropWaveformProps> = ({
                   inset: 0,
                   background: "rgba(0,0,0,0.75)",
                   clipPath: curveClip(points, 2.4),
-                  filter: `drop-shadow(0 0 4px ${color})`,
                 }}
               />
             ))}
@@ -419,7 +422,6 @@ const CropWaveform: React.FC<CropWaveformProps> = ({
                 transform: "translateX(-50%) rotate(45deg)",
                 background: "var(--bg-1)",
                 border: `1px solid ${color}`,
-                boxShadow: `0 0 10px ${color}`,
                 cursor: "ew-resize",
                 touchAction: "none",
                 zIndex: 7,
@@ -439,7 +441,6 @@ const CropWaveform: React.FC<CropWaveformProps> = ({
                 transform: "translateX(-50%) rotate(45deg)",
                 background: "var(--bg-1)",
                 border: `1px solid ${color}`,
-                boxShadow: `0 0 10px ${color}`,
                 cursor: "ew-resize",
                 touchAction: "none",
                 zIndex: 7,
@@ -510,7 +511,7 @@ const CropWaveform: React.FC<CropWaveformProps> = ({
                   zIndex: 5,
                 }}
               >
-                <div style={{ width: 2, background: "var(--fg-1)", boxShadow: `0 0 12px ${color}` }} />
+                <div style={{ width: 2, background: "var(--fg-1)" }} />
                 <div style={{
                   position: "absolute",
                   top: 6,
@@ -531,7 +532,6 @@ const CropWaveform: React.FC<CropWaveformProps> = ({
               bottom: 5,
               height: 2,
               background: color,
-              boxShadow: `0 0 10px ${color}`,
               pointerEvents: "none",
               zIndex: 4,
             }} />
@@ -563,11 +563,14 @@ const CropWaveform: React.FC<CropWaveformProps> = ({
   );
 };
 
+const BASE_PEAK_COUNT = 12_000;
+
 export const ClipStudioView: React.FC = () => {
   const { realProjectId, scenes, activeSceneNo } = useProjectStore();
+  const peaksCache = usePeaksStore((s) => s.cache);
+  const fetchPeaks = usePeaksStore((s) => s.fetchPeaks);
   const [assets, setAssets] = useState<GeneratedAudioAsset[]>([]);
   const [selectedPath, setSelectedPath] = useState<string | null>(null);
-  const [peaks, setPeaks] = useState<Record<string, number[]>>({});
   const [filter, setFilter] = useState<"all" | AssetKind>("all");
   const [startMs, setStartMs] = useState(0);
   const [endMs, setEndMs] = useState<number | null>(null);
@@ -634,11 +637,10 @@ export const ClipStudioView: React.FC = () => {
   }, [selected?.audio_path]);
 
   useEffect(() => {
-    if (!selected || peaks[selected.audio_path]) return;
-    getWaveformPeaks(selected.audio_path, 12_000)
-      .then((next) => setPeaks((prev) => ({ ...prev, [selected.audio_path]: next })))
-      .catch(() => {});
-  }, [selected?.audio_path]);
+    if (!selected) return;
+    if (usePeaksStore.getState().peek(selected.audio_path, BASE_PEAK_COUNT)) return;
+    fetchPeaks(selected.audio_path, BASE_PEAK_COUNT).catch(() => {});
+  }, [selected?.audio_path, fetchPeaks]);
 
   useEffect(() => {
     setViewportStartMs((current) => clamp(current, 0, viewportMax));
@@ -769,10 +771,9 @@ export const ClipStudioView: React.FC = () => {
       <div style={{ height: "calc(100% - 180px)", width: "100%", minWidth: 0, display: "grid", gridTemplateColumns: "minmax(320px, 430px) minmax(0, 1fr)" }}>
         <div style={{ borderRight: "1px solid var(--line-1)", background: "var(--bg-1)", display: "flex", flexDirection: "column", minHeight: 0 }}>
           <div style={{ padding: "22px 18px 14px", borderBottom: "1px solid var(--line-1)" }}>
-            <div className="eyebrow" style={{ marginBottom: 5 }}>Post</div>
             <h1 style={{ fontSize: 21, fontWeight: 600, margin: 0 }}>Clip Studio</h1>
             <div style={{ fontSize: 11, color: "var(--fg-3)", lineHeight: 1.55, marginTop: 7 }}>
-              Trim generated takes, apply practical cleanup, save child assets, or assign the result to a scene row.
+              Trim takes, clean up levels and fades, save edited clips, or assign them to a scene cue.
             </div>
             <button
               className="btn btn-sm btn-primary"
@@ -781,7 +782,7 @@ export const ClipStudioView: React.FC = () => {
               style={{ marginTop: 12 }}
             >
               <Icon name="plus" style={{ width: 12, height: 12 }} />
-              {importing ? "importing..." : "Import long recording"}
+              {importing ? "Importing…" : "Import long recording"}
             </button>
           </div>
 
@@ -796,17 +797,18 @@ export const ClipStudioView: React.FC = () => {
                 {kind}
               </button>
             ))}
-            <button className="btn btn-sm" onClick={refreshAssets} style={{ marginLeft: "auto" }}>refresh</button>
+            <button className="btn btn-sm" onClick={refreshAssets} style={{ marginLeft: "auto" }}>Refresh</button>
           </div>
 
           <div className="clip-studio-scroll" style={{ overflowY: "auto", minHeight: 0, flex: 1 }}>
             {visibleAssets.length === 0 ? (
               <div style={{ padding: 18, color: "var(--fg-4)", fontSize: 12, lineHeight: 1.6 }}>
-                No generated assets found yet. Generate or upscale audio first; Clip Studio indexes WAV sidecars in scene asset folders.
+                No audio clips yet. Generate dialogue, sound effects, or music, or import a recording to start editing.
               </div>
             ) : visibleAssets.map((asset, index) => {
               const color = KIND_COLOR[asset.kind];
               const active = selected?.audio_path === asset.audio_path;
+              const assetPeaks = peaksCache[`${asset.audio_path}|${BASE_PEAK_COUNT}`];
               return (
                 <button
                   key={asset.audio_path}
@@ -828,8 +830,8 @@ export const ClipStudioView: React.FC = () => {
                   }}
                 >
                   <div>
-                    {peaks[asset.audio_path] ? (
-                      <PeaksWave peaks={normalizePeaksForDisplay(peaks[asset.audio_path], 42)} width={72} height={28} color={color} opacity={0.85} />
+                    {assetPeaks ? (
+                      <PeaksWave peaks={normalizePeaksForDisplay(assetPeaks, 42)} width={72} height={28} color={color} opacity={0.85} />
                     ) : (
                       <Wave width={72} height={28} seed={index + 10} count={20} color={color} opacity={0.7} />
                     )}
@@ -851,47 +853,30 @@ export const ClipStudioView: React.FC = () => {
           {!selected ? (
             <div style={{ color: "var(--fg-4)", fontSize: 13 }}>Select a generated sound to edit.</div>
           ) : (
-            <div style={{ width: "100%", display: "flex", flexDirection: "column", gap: 18 }}>
-              <div style={{ border: "1px solid var(--line-1)", background: "var(--bg-1)", borderRadius: 3, padding: 18 }}>
-                <div style={{ display: "flex", alignItems: "center", gap: 10, marginBottom: 12 }}>
-                  <span style={{ width: 8, height: 8, borderRadius: "50%", background: KIND_COLOR[selected.kind], boxShadow: `0 0 8px ${KIND_COLOR[selected.kind]}` }} />
-                  <div style={{ minWidth: 0 }}>
-                    <div style={{ fontSize: 16, fontWeight: 600, overflowWrap: "anywhere" }}>{basename(selected.audio_path)}</div>
-                    <div style={{ fontFamily: "var(--font-mono)", fontSize: 10, color: "var(--fg-4)", marginTop: 3 }}>
-                      {selected.sample_rate || "?"} Hz · {formatMs(selected.duration_ms)} · {selected.model}
-                    </div>
-                  </div>
-                  <span style={{ flex: 1 }} />
-                  <PlayButton path={selected.audio_path} size={14} />
-                </div>
-                <div style={{ fontSize: 12, color: "var(--fg-3)", lineHeight: 1.6 }}>
-                  Crop, fade, zoom, and envelope handles are in the docked clip editor at the bottom of this page.
-                </div>
-              </div>
-
-              <div style={{ border: "1px solid var(--line-1)", borderRadius: 3, padding: 18, display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(160px, 1fr))", gap: 12 }}>
+            <div style={{ width: "100%", display: "flex", flexDirection: "column", gap: 20 }}>
+              <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(160px, 1fr))", gap: 12 }}>
                 <label>
-                  <div className="eyebrow" style={{ marginBottom: 5 }}>Start ms</div>
+                  <div className="field-label" style={{ marginBottom: 5 }}>Start ms</div>
                   <input className="input" type="number" min={0} max={selectedDuration ?? undefined} value={startMs} onChange={(e) => setStartMs(Math.max(0, Number(e.target.value)))} />
                 </label>
                 <label>
-                  <div className="eyebrow" style={{ marginBottom: 5 }}>End ms</div>
+                  <div className="field-label" style={{ marginBottom: 5 }}>End ms</div>
                   <input className="input" type="number" min={0} max={selectedDuration ?? undefined} value={safeEndMs} onChange={(e) => setEndMs(Math.max(0, Number(e.target.value)))} />
                 </label>
                 <label>
-                  <div className="eyebrow" style={{ marginBottom: 5 }}>Gain dB</div>
+                  <div className="field-label" style={{ marginBottom: 5 }}>Gain dB</div>
                   <input className="input" type="number" min={-24} max={24} step={0.5} value={gainDb} onChange={(e) => setGainDb(Number(e.target.value))} />
                 </label>
                 <label>
-                  <div className="eyebrow" style={{ marginBottom: 5 }}>Highpass Hz</div>
+                  <div className="field-label" style={{ marginBottom: 5 }}>Highpass Hz</div>
                   <input className="input" type="number" min={0} value={highpassHz} onChange={(e) => setHighpassHz(Math.max(0, Number(e.target.value)))} />
                 </label>
                 <label>
-                  <div className="eyebrow" style={{ marginBottom: 5 }}>Lowpass Hz</div>
+                  <div className="field-label" style={{ marginBottom: 5 }}>Lowpass Hz</div>
                   <input className="input" type="number" min={0} value={lowpassHz} onChange={(e) => setLowpassHz(Math.max(0, Number(e.target.value)))} />
                 </label>
                 <label>
-                  <div className="eyebrow" style={{ marginBottom: 5 }}>Normalize LUFS</div>
+                  <div className="field-label" style={{ marginBottom: 5 }}>Normalize LUFS</div>
                   <div style={{ display: "grid", gridTemplateColumns: "auto 1fr", gap: 8, alignItems: "center" }}>
                     <input type="checkbox" checked={normalize} onChange={(e) => setNormalize(e.target.checked)} />
                     <input className="input" type="number" min={-30} max={-8} step={0.5} value={normalizeLufs} disabled={!normalize} onChange={(e) => setNormalizeLufs(Number(e.target.value))} />
@@ -899,50 +884,47 @@ export const ClipStudioView: React.FC = () => {
                 </label>
               </div>
 
-              <div style={{ border: "1px solid var(--line-1)", borderRadius: 3, padding: 18, display: "grid", gridTemplateColumns: "minmax(180px, 0.4fr) minmax(280px, 1fr)", gap: 12 }}>
+              <div style={{ borderTop: "1px solid var(--line-1)", paddingTop: 18, display: "grid", gridTemplateColumns: "minmax(180px, 0.4fr) minmax(280px, 1fr)", gap: 12 }}>
                 <label>
-                  <div className="eyebrow" style={{ marginBottom: 5 }}>Target scene</div>
+                  <div className="field-label" style={{ marginBottom: 5 }}>Target scene</div>
                   <select className="select" value={targetScene} onChange={(e) => setTargetScene(e.target.value)}>
                     {scenes.map((scene) => <option key={scene.no} value={scene.no}>{scene.no} · {scene.title}</option>)}
                   </select>
                 </label>
                 <label>
-                  <div className="eyebrow" style={{ marginBottom: 5 }}>Target row</div>
+                  <div className="field-label" style={{ marginBottom: 5 }}>Target cue</div>
                   <select
                     className="select"
                     value={targetRowIndex ?? ""}
                     onChange={(e) => setTargetRowIndex(e.target.value === "" ? null : Number(e.target.value))}
                   >
-                    {assignableRows.length === 0 && <option value="">No assignable rows</option>}
+                    {assignableRows.length === 0 && <option value="">No assignable cues</option>}
                     {assignableRows.map(({ row, index }) => <option key={index} value={index}>{rowLabel(row, index)}</option>)}
                   </select>
                 </label>
               </div>
 
-              <div style={{ display: "flex", flexWrap: "wrap", gap: 10, alignItems: "center" }}>
+              <div style={{ borderTop: "1px solid var(--line-1)", paddingTop: 18, display: "flex", flexWrap: "wrap", gap: 10, alignItems: "center" }}>
                 <button className="btn btn-primary" disabled={busy} onClick={() => saveClip(false)}>
                   <Icon name="fit" style={{ width: 14, height: 14 }} />
-                  {busy ? "Processing..." : "Save child asset"}
+                  {busy ? "Processing…" : "Save edited clip"}
                 </button>
                 <button className="btn" disabled={busy || targetRowIndex == null} onClick={() => saveClip(true)}>
                   <Icon name="timeline" style={{ width: 14, height: 14 }} />
-                  Save and send to row
+                  Save and assign to cue
                 </button>
-                <span style={{ fontSize: 11, color: "var(--fg-4)" }}>
-                  Processing uses local ffmpeg and writes a new sidecar-indexed WAV next to the source.
-                </span>
               </div>
 
               {lastOutput && (
                 <div style={{ border: "1px solid var(--st-rendered)", borderRadius: 3, padding: 12, color: "var(--st-rendered)", fontSize: 12, overflowWrap: "anywhere" }}>
-                  Clip written: <code>{lastOutput}</code>
+                  Clip saved: <code>{basename(lastOutput)}</code>
                   <span style={{ marginLeft: 10 }}><PlayButton path={lastOutput} size={12} /></span>
                 </div>
               )}
 
               {error && (
                 <div style={{ border: "1px solid var(--sfx)", borderRadius: 3, padding: 12, color: "var(--fg-2)", fontSize: 12, lineHeight: 1.6, overflowWrap: "anywhere" }}>
-                  <div style={{ color: "var(--sfx)", marginBottom: 6 }}>Clip Studio could not process the asset:</div>
+                  <div style={{ color: "var(--sfx)", marginBottom: 6 }}>Clip Studio could not process the clip:</div>
                   <pre style={{ margin: 0, whiteSpace: "pre-wrap", fontFamily: "var(--font-mono)", fontSize: 11 }}>{error}</pre>
                 </div>
               )}
@@ -972,11 +954,11 @@ export const ClipStudioView: React.FC = () => {
           <>
             <div style={{ display: "grid", gridTemplateColumns: "minmax(260px, 0.85fr) minmax(320px, 1.35fr) minmax(150px, auto)", gap: 14, alignItems: "center", minHeight: 30 }}>
               <div style={{ minWidth: 0, display: "flex", alignItems: "center", gap: 10 }}>
-                <span style={{ width: 8, height: 8, borderRadius: "50%", background: selectedColor, boxShadow: `0 0 8px ${selectedColor}`, flexShrink: 0 }} />
+                <span style={{ width: 8, height: 8, borderRadius: "50%", background: selectedColor, flexShrink: 0 }} />
                 <div style={{ minWidth: 0 }}>
                   <div style={{ fontSize: 13, fontWeight: 600, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{basename(selected.audio_path)}</div>
                   <div style={{ fontFamily: "var(--font-mono)", fontSize: 9, color: "var(--fg-4)", marginTop: 1 }}>
-                    {formatMs(startMs)} - {formatMs(safeEndMs)} · fade {fadeInMs} / {fadeOutMs} ms · in {curveName(fadeInCurve)} · out {curveName(fadeOutCurve, true)}
+                    {selected.sample_rate ? `${selected.sample_rate} Hz · ` : ""}{formatMs(startMs)} – {formatMs(safeEndMs)} · fade {fadeInMs} / {fadeOutMs} ms · in {curveLabel(fadeInCurve)} · out {curveLabel(fadeOutCurve, true)}
                   </div>
                 </div>
               </div>
@@ -992,7 +974,7 @@ export const ClipStudioView: React.FC = () => {
                     title={isPlayingThis ? "Stop preview · Space" : "Preview crop from the left handle · Space"}
                   >
                     <Icon name={isPlayingThis ? "pause" : "play"} style={{ width: 11, height: 11 }} />
-                    {isPlayingThis ? "stop" : "play crop"}
+                    {isPlayingThis ? "Stop" : "Play crop"}
                   </button>
                 );
               })()}
@@ -1001,7 +983,7 @@ export const ClipStudioView: React.FC = () => {
             <div style={{ minWidth: 0, flex: 1, display: "flex", flexDirection: "column", gap: 6 }}>
               <CropWaveform
                 audioPath={selected.audio_path}
-                peaks={peaks[selected.audio_path] ?? null}
+                peaks={peaksCache[`${selected.audio_path}|${BASE_PEAK_COUNT}`] ?? null}
                 durationMs={selectedDuration}
                 startMs={startMs}
                 endMs={safeEndMs}
@@ -1026,17 +1008,19 @@ export const ClipStudioView: React.FC = () => {
                 }}
               />
               <div style={{ display: "grid", gridTemplateColumns: "auto minmax(120px, 1fr) auto minmax(120px, 1fr)", gap: 9, alignItems: "center" }}>
-                <span className="eyebrow">Zoom</span>
+                <span className="field-label">Zoom</span>
                 <input
                   className="slider"
                   type="range"
                   min={1}
-                  max={120}
+                  max={100}
                   step={1}
                   value={zoom}
                   onChange={(e) => setZoom(Number(e.target.value))}
                 />
-                <span style={{ fontFamily: "var(--font-mono)", fontSize: 10, color: "var(--fg-4)" }}>{zoom}x</span>
+                <span style={{ fontFamily: "var(--font-mono)", fontSize: 10, color: "var(--fg-4)" }}>
+                  {Number.isInteger(zoom) ? zoom : zoom.toFixed(1)}x
+                </span>
                 <input
                   className="slider"
                   type="range"

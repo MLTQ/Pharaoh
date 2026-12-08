@@ -182,8 +182,8 @@ export const DissectView: React.FC = () => {
             <div style={{ fontSize: 18, fontWeight: 600, color: "var(--fg-1)", marginBottom: 8 }}>Dissect a recording</div>
             Import an existing audio drama or audiobook. Pharaoh separates dialogue from music and
             effects, works out who speaks when, transcribes every line, and finds sound effects,
-            ambience and music. Then pull out what you need: voices become Library characters,
-            sounds become scene assets. Runs on the dissect server (Models tab).
+            ambience, and music. Then pull out what you need: voices become Library characters,
+            sounds become scene assets.
           </div>
         )}
 
@@ -197,7 +197,7 @@ export const DissectView: React.FC = () => {
             <div style={{ display: "flex", gap: 10, alignItems: "center", marginTop: 12 }}>
               <button className="btn btn-sm" disabled={detail?.message === "Cancelling…"} onClick={() => cancelRun(sel.import_id)}>Cancel import</button>
               <span style={{ fontFamily: "var(--font-mono)", fontSize: 10, color: "var(--fg-4)" }}>
-                {Math.round((detail?.progress ?? 0) * 100)}% · runs in the background; it's in the job queue
+                {Math.round((detail?.progress ?? 0) * 100)}% · running in background
               </span>
             </div>
           </div>

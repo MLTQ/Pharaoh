@@ -46,7 +46,7 @@ export const BibleTab: React.FC<{ series: Series; patch: (p: Partial<Series>) =>
               <button
                 key={id} title={title} className="btn"
                 onClick={() => patch({ continuity: id })}
-                style={series.continuity === id ? { borderColor: "var(--music)", color: "var(--fg-0)" } : undefined}
+                style={series.continuity === id ? { borderColor: "var(--fg-1)", color: "var(--fg-0)", background: "var(--bg-3)" } : undefined}
               >
                 {label}
               </button>
@@ -73,7 +73,7 @@ export const BibleTab: React.FC<{ series: Series; patch: (p: Partial<Series>) =>
           <div style={{ display: "grid", gap: 6 }}>
             {series.formula.map((b, i) => (
               <div key={i} style={{ display: "grid", gridTemplateColumns: "28px 180px minmax(0, 1fr) auto", gap: 8, alignItems: "center" }}>
-                <span style={{ ...monoMeta, color: "var(--music)" }}>{i + 1}</span>
+                <span style={{ ...monoMeta, color: "var(--fg-2)" }}>{i + 1}</span>
                 <input className="input" value={b.name} placeholder="Beat" onChange={(e) => setBeat(i, { name: e.target.value })} />
                 <input className="input" value={b.description} placeholder="Description" onChange={(e) => setBeat(i, { description: e.target.value })} />
                 <span style={{ display: "flex", gap: 2 }}>

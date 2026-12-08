@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
-import { Icon, PeaksWave, Wave } from "../shared/atoms";
+import { PeaksWave, Wave } from "../shared/atoms";
 import { PlayButton } from "../shared/PlayButton";
 import { RichDirector, SceneRouter } from "./RichDirector";
 import { useGenerateJob } from "../../hooks/useGenerateJob";
@@ -399,7 +399,7 @@ export const SFXPanel: React.FC<SFXPanelProps> = ({ scenes, defaultScene }) => {
         audioPath: selectedTake.audioPath,
         durationMs: selectedTake.durationMs,
       });
-      setRouteMessage(`Sent ${selectedTake.label} to SFX row ${result.rowIndex + 1}${result.replaced ? " (replaced)" : ""}.`);
+      setRouteMessage(`Sent ${selectedTake.label} to SFX cue ${result.rowIndex + 1}${result.replaced ? " (replaced)" : ""}.`);
     } catch (e) {
       setRouteMessage(`Send failed: ${String(e)}`);
     } finally {
@@ -408,16 +408,15 @@ export const SFXPanel: React.FC<SFXPanelProps> = ({ scenes, defaultScene }) => {
   };
 
   return (
-    <div className="panel-view">
-      <div className="panel-main">
+    <div className="panel-view" style={{ gridTemplateColumns: "minmax(0, 1fr)" }}>
+      <div className="panel-main" style={{ maxWidth: 940 }}>
         <div className="panel-header">
           <div className="panel-header-left">
-            <span className="eyebrow sfx">sfx-v3 · {backend === "moss" ? "moss-soundeffect v2" : backend === "audioldm" ? "audioldm soundscape" : "woosh foley"}</span>
-            <span className="ttl">Sound Design</span>
+            <span className="ttl">Sound Effects</span>
             <span className="desc">
               {backend === "moss"
-                ? <>MOSS-SoundEffect handles effects and beds up to 30 s (beds loop under a scene). Describe the sound plainly: the source, the space, the distance.</>
-                : <>Use Woosh for short, sharp foley. Use AudioLDM for long ambiences and minute-scale soundscapes.</>}
+                ? "Generate effects and beds up to 30 s. Describe the source, the space, and the distance."
+                : "Describe the sound plainly: the source, the space, and the distance."}
             </span>
           </div>
           <div style={{ display: "flex", flexDirection: "column", alignItems: "flex-end", gap: 4 }}>
@@ -427,8 +426,7 @@ export const SFXPanel: React.FC<SFXPanelProps> = ({ scenes, defaultScene }) => {
               onClick={handleGenerate}
               disabled={generating || !value.trim()}
             >
-              <Icon name="sparkle" style={{ width: 14, height: 14 }} />
-              {generating ? "Submitting..." : `Generate · ${duration.toFixed(1)}s`}
+              {generating ? "Submitting…" : `Generate · ${duration.toFixed(1)}s`}
             </button>
             {genError && <span style={{ fontSize: 10, color: "var(--sfx)", maxWidth: 240, textAlign: "right" }}>{genError}</span>}
           </div>
@@ -451,70 +449,81 @@ export const SFXPanel: React.FC<SFXPanelProps> = ({ scenes, defaultScene }) => {
         <RichDirector value={value} setValue={setValue} accent="var(--sfx)" />
 
         <div className="field-row" style={{ marginTop: 18 }}>
-          <div className="field">
-            <div className="field-label">
-              <span>Backend</span>
-              <span className="hint">{backend === "moss" ? "effects + beds" : backend === "audioldm" ? "long ambience" : "short foley"}</span>
-            </div>
-            <select className="input" value={backend} onChange={(e) => { backendTouched.current = true; chooseBackend(e.target.value as Backend); }}>
-              {mossAvailable && <option value="moss">MOSS-SoundEffect · effects &amp; beds (default)</option>}
-              <option value="woosh">Woosh · short foley</option>
-              <option value="audioldm">AudioLDM · long soundscape</option>
-            </select>
-          </div>
-          <div className="field">
-            <div className="field-label">
-              <span>Model</span>
-              <span className="hint">{backend === "audioldm" ? "checkpoint" : "flow model"}</span>
-            </div>
-            <select className="input" value={modelVariant} onChange={(e) => setModelVariant(e.target.value)}>
-              {(backend === "moss" ? MOSS_VARIANTS : backend === "audioldm" ? AUDIOLDM_VARIANTS : WOOOSH_VARIANTS).map((variant) => (
-                <option key={variant.id} value={variant.id}>{variant.label}</option>
-              ))}
-            </select>
-          </div>
+          <NumberControl label="Duration" hint={backend === "woosh" ? "best under 5 s" : backend === "moss" ? "up to 30 s" : "supports long beds"} min={backend === "audioldm" ? 5 : 0.5} max={backend === "audioldm" ? 300 : backend === "moss" ? 30 : 8} step={0.5} value={duration} onChange={(next) => setDuration(next || 1)} />
         </div>
 
-        <div className="field-row" style={{ marginTop: 12 }}>
-          <NumberControl label="Duration" hint={backend === "woosh" ? "best under 5s" : backend === "moss" ? "up to 30 s" : "supports long beds"} min={backend === "audioldm" ? 5 : 0.5} max={backend === "audioldm" ? 300 : backend === "moss" ? 30 : 8} step={0.5} value={duration} onChange={(next) => setDuration(next || 1)} />
-          <NumberControl label="Steps" hint={backend === "audioldm" ? "DDIM steps" : backend === "moss" ? "flow steps (100 trained)" : "Euler steps"} min={backend === "moss" ? 20 : 1} max={backend === "audioldm" ? 400 : backend === "moss" ? 200 : 16} step={1} value={steps} onChange={(next) => setSteps(Math.max(1, Math.floor(next || 1)))} />
-          <div className="field">
-            <div className="field-label">
-              <span>Seed</span>
-              <span className="hint">deterministic</span>
+        <details style={{ marginTop: 16, borderTop: "1px solid var(--line-1)", paddingTop: 12 }}>
+          <summary style={{ cursor: "pointer", fontSize: 11.5, color: "var(--fg-3)", userSelect: "none" }}>
+            Advanced
+          </summary>
+
+          <div className="field-row" style={{ marginTop: 12 }}>
+            <div className="field">
+              <div className="field-label">
+                <span>Engine</span>
+                <span className="hint">{backend === "moss" ? "effects + beds" : backend === "audioldm" ? "long ambience" : "short foley"}</span>
+              </div>
+              <select className="input" value={backend} onChange={(e) => { backendTouched.current = true; chooseBackend(e.target.value as Backend); }}>
+                {mossAvailable && <option value="moss">MOSS-SoundEffect · effects &amp; beds (default)</option>}
+                <option value="woosh">Woosh · short foley</option>
+                <option value="audioldm">AudioLDM · long soundscape</option>
+              </select>
             </div>
-            <div style={{ display: "flex", gap: 6 }}>
-              <input className="input" type="number" value={seed} onChange={(e) => setSeed(Number(e.target.value) || 0)} />
-              <button className="btn btn-sm" onClick={() => setSeed(nowSeed())}>roll</button>
+            <div className="field">
+              <div className="field-label">
+                <span>Model</span>
+                <span className="hint">{backend === "audioldm" ? "checkpoint" : "flow model"}</span>
+              </div>
+              <select className="input" value={modelVariant} onChange={(e) => setModelVariant(e.target.value)}>
+                {(backend === "moss" ? MOSS_VARIANTS : backend === "audioldm" ? AUDIOLDM_VARIANTS : WOOOSH_VARIANTS).map((variant) => (
+                  <option key={variant.id} value={variant.id}>{variant.label}</option>
+                ))}
+              </select>
             </div>
           </div>
-        </div>
 
-        <div className="field-row" style={{ marginTop: 12 }}>
-          {backend === "moss" ? null : backend === "woosh" ? (
-            <NumberControl label="CFG scale" hint="prompt strength" min={0} max={12} step={0.1} value={cfgScale} onChange={(next) => setCfgScale(next || 0)} />
-          ) : (
-            <>
-              <NumberControl label="Guidance" hint="prompt strength" min={1} max={12} step={0.1} value={guidanceScale} onChange={(next) => setGuidanceScale(next || 1)} />
-              <NumberControl label="Candidates" hint="CUDA ranks >1" min={1} max={4} step={1} value={numWaveforms} onChange={(next) => setNumWaveforms(Math.max(1, Math.floor(next || 1)))} />
-            </>
+          <div className="field-row" style={{ marginTop: 12 }}>
+            <NumberControl label="Steps" hint={backend === "audioldm" ? "DDIM steps" : backend === "moss" ? "flow steps" : "Euler steps"} min={backend === "moss" ? 20 : 1} max={backend === "audioldm" ? 400 : backend === "moss" ? 200 : 16} step={1} value={steps} onChange={(next) => setSteps(Math.max(1, Math.floor(next || 1)))} />
+            <div className="field">
+              <div className="field-label">
+                <span>Seed</span>
+                <span className="hint">deterministic</span>
+              </div>
+              <div style={{ display: "flex", gap: 6 }}>
+                <input className="input" type="number" value={seed} onChange={(e) => setSeed(Number(e.target.value) || 0)} />
+                <button className="btn btn-sm" onClick={() => setSeed(nowSeed())}>Roll</button>
+              </div>
+            </div>
+          </div>
+
+          {backend !== "moss" && (
+            <div className="field-row" style={{ marginTop: 12 }}>
+              {backend === "woosh" ? (
+                <NumberControl label="CFG scale" hint="prompt strength" min={0} max={12} step={0.1} value={cfgScale} onChange={(next) => setCfgScale(next || 0)} />
+              ) : (
+                <>
+                  <NumberControl label="Guidance" hint="prompt strength" min={1} max={12} step={0.1} value={guidanceScale} onChange={(next) => setGuidanceScale(next || 1)} />
+                  <NumberControl label="Candidates" hint="CUDA ranks >1" min={1} max={4} step={1} value={numWaveforms} onChange={(next) => setNumWaveforms(Math.max(1, Math.floor(next || 1)))} />
+                </>
+              )}
+            </div>
           )}
-        </div>
 
-        {backend === "audioldm" && (
-          <div style={{ marginTop: 12 }}>
-            <div className="field-label" style={{ marginBottom: 6 }}>
-              <span>Negative prompt</span>
-              <span className="hint">AudioLDM only</span>
+          {backend === "audioldm" && (
+            <div style={{ marginTop: 12 }}>
+              <div className="field-label" style={{ marginBottom: 6 }}>
+                <span>Negative prompt</span>
+                <span className="hint">AudioLDM only</span>
+              </div>
+              <textarea
+                className="textarea"
+                value={negativePrompt}
+                onChange={(e) => setNegativePrompt(e.target.value)}
+                style={{ minHeight: 62, fontFamily: "var(--font-mono)", fontSize: 11, lineHeight: 1.5 }}
+              />
             </div>
-            <textarea
-              className="textarea"
-              value={negativePrompt}
-              onChange={(e) => setNegativePrompt(e.target.value)}
-              style={{ minHeight: 62, fontFamily: "var(--font-mono)", fontSize: 11, lineHeight: 1.5 }}
-            />
-          </div>
-        )}
+          )}
+        </details>
 
         <div className="kicker" style={{ margin: "20px 0 8px" }}>Generated for {sceneSlug ?? "scene"} · {sceneJobs.length + persistedOnly.length}</div>
         <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
@@ -545,7 +554,7 @@ export const SFXPanel: React.FC<SFXPanelProps> = ({ scenes, defaultScene }) => {
               padding: 24,
               textAlign: "center",
               border: "1px dashed var(--line-2)",
-              borderRadius: "var(--r)",
+              borderRadius: "var(--radius)",
               fontSize: 11,
               color: "var(--fg-4)",
               lineHeight: 1.6,
@@ -556,24 +565,9 @@ export const SFXPanel: React.FC<SFXPanelProps> = ({ scenes, defaultScene }) => {
           {selectableTakes.length > 0 && (
             <div style={{ fontFamily: "var(--font-mono)", fontSize: 9.5, color: selectedTake ? "var(--sfx)" : "var(--fg-4)", letterSpacing: "0.05em" }}>
               {selectedTake ? `selected · ${selectedTake.label}` : "select a completed take to route it"}
-              {routing ? " · sending..." : ""}
+              {routing ? " · sending…" : ""}
             </div>
           )}
-        </div>
-      </div>
-
-      <div className="panel-side">
-        <div className="panel-side-section">
-          <h3>Parameter map</h3>
-          <div style={{ fontSize: 11, color: "var(--fg-3)", lineHeight: 1.65 }}>
-            Woosh uses duration, steps, seed, and CFG scale. AudioLDM uses duration, model, DDIM steps, guidance, seed, candidate count, and negative prompt.
-          </div>
-        </div>
-        <div className="panel-side-section">
-          <h3>Backend notes</h3>
-          <div style={{ fontSize: 11, color: "var(--fg-3)", lineHeight: 1.65 }}>
-            AudioLDM native rounds duration to 2.5 second increments. Candidate ranking requires CUDA; on CPU or Apple Silicon the server forces one candidate.
-          </div>
         </div>
       </div>
     </div>

@@ -157,7 +157,6 @@ export const DissectReview: React.FC<{
                style={{ width: 64, height: 64, objectFit: "cover", borderRadius: 3, border: "1px solid var(--line-2)" }} />
         )}
         <div style={{ minWidth: 0 }}>
-          <div className="kicker" style={{ marginBottom: 4 }}>Dissect</div>
           <div style={{ fontSize: 20, fontWeight: 600, color: "var(--fg-0)", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
             {title}
           </div>
@@ -259,7 +258,7 @@ export const DissectReview: React.FC<{
 
       {!s && tab !== "voices" && (
         <div style={{ fontSize: 12, color: "var(--fg-3)", lineHeight: 1.6 }}>
-          This import predates sound detection. Retry it from the list to find effects, ambience and music.
+          Sound detection was not run on this import. Retry it from the list to extract effects, ambience, and music.
         </div>
       )}
       {s && tab === "sfx" && (

@@ -69,7 +69,7 @@ export const EpisodesTab: React.FC<{
       {writing ? (
         <Card accent>
           <div style={{ display: "flex", alignItems: "center", gap: 12 }}>
-            <span style={{ width: 10, height: 10, borderRadius: 5, background: "var(--music)", animation: "pulse 1.2s ease-in-out infinite" }} />
+            <span style={{ width: 8, height: 8, borderRadius: 4, background: "var(--fg-1)", animation: "pulse 1.2s ease-in-out infinite" }} />
             <span style={{ fontWeight: 600, fontSize: 13.5, color: "var(--fg-0)" }}>{writing.message}…</span>
             <span style={monoMeta}>{Math.floor(elapsed / 60)}:{String(elapsed % 60).padStart(2, "0")}</span>
           </div>
@@ -84,13 +84,13 @@ export const EpisodesTab: React.FC<{
               />
           </Field>
           {pitches.length > 0 && (
-            <div style={{ display: "grid", gap: 8, margin: "12px 0 4px" }}>
+            <div style={{ display: "grid", gap: 0, margin: "12px 0 4px", borderTop: "1px solid var(--line-1)" }}>
               {pitches.map((p, i) => (
                 <div key={i}
                   onClick={() => { setPremise(`${p.title}: ${p.logline}`); setPitches([]); }}
-                  style={{ padding: "10px 12px", border: "1px solid var(--line-1)", borderRadius: 3, cursor: "pointer", background: "var(--bg-1)" }}
-                  onMouseEnter={(e) => { e.currentTarget.style.borderColor = "var(--music)"; }}
-                  onMouseLeave={(e) => { e.currentTarget.style.borderColor = "var(--line-1)"; }}
+                  style={{ padding: "10px 8px", borderBottom: "1px solid var(--line-1)", cursor: "pointer" }}
+                  onMouseEnter={(e) => { e.currentTarget.style.background = "var(--bg-2)"; }}
+                  onMouseLeave={(e) => { e.currentTarget.style.background = "transparent"; }}
                 >
                   <div style={{ fontWeight: 600, fontSize: 13, color: "var(--fg-0)" }}>{p.title}</div>
                   <div style={{ fontSize: 11.5, color: "var(--fg-3)", marginTop: 2, lineHeight: 1.5 }}>{p.logline}</div>
@@ -129,13 +129,13 @@ export const EpisodesTab: React.FC<{
           onClick={() => onOpen(p.id)}
           style={{
             display: "flex", gap: 16, alignItems: "baseline",
-            padding: "14px 18px", marginBottom: 8, cursor: "pointer",
-            border: "1px solid var(--line-1)", borderRadius: 3, background: "var(--bg-2)",
+            padding: "14px 8px", cursor: "pointer",
+            borderBottom: "1px solid var(--line-1)",
           }}
-          onMouseEnter={(e) => { e.currentTarget.style.borderColor = "var(--music)"; }}
-          onMouseLeave={(e) => { e.currentTarget.style.borderColor = "var(--line-1)"; }}
+          onMouseEnter={(e) => { e.currentTarget.style.background = "var(--bg-2)"; }}
+          onMouseLeave={(e) => { e.currentTarget.style.background = "transparent"; }}
         >
-          <span style={{ ...monoMeta, color: "var(--music)", minWidth: 34 }}>{String(i + 1).padStart(2, "0")}</span>
+          <span style={{ ...monoMeta, color: "var(--fg-3)", minWidth: 34 }}>{String(i + 1).padStart(2, "0")}</span>
           <div style={{ minWidth: 0 }}>
             <div style={{ fontWeight: 600, fontSize: 14, color: "var(--fg-0)" }}>{p.title}</div>
             {p.logline && <div style={{ fontSize: 11.5, color: "var(--fg-3)", marginTop: 3, lineHeight: 1.5 }}>{p.logline}</div>}
@@ -169,11 +169,11 @@ const PlanEditor: React.FC<{
         <Field label="Title"><input className="input" value={plan.title} onChange={(e) => patch({ title: e.target.value })} /></Field>
         <Field label="Logline"><input className="input" value={plan.logline} onChange={(e) => patch({ logline: e.target.value })} /></Field>
       </TwoCol>
-      <div style={{ display: "grid", gap: 10, marginTop: 14 }}>
+      <div style={{ display: "grid", gap: 0, marginTop: 14, borderTop: "1px solid var(--line-1)" }}>
         {plan.scenes.map((s, i) => (
-          <div key={i} style={{ padding: 12, border: "1px solid var(--line-1)", borderRadius: 3, background: "var(--bg-1)" }}>
+          <div key={i} style={{ padding: "12px 0", borderBottom: "1px solid var(--line-1)" }}>
             <div style={{ display: "flex", gap: 10, alignItems: "baseline", marginBottom: 6, flexWrap: "wrap" }}>
-              <span style={{ ...monoMeta, color: "var(--music)" }}>{s.act || `Scene ${i + 1}`}</span>
+              <span style={{ ...monoMeta, color: "var(--fg-2)" }}>{s.act || `Scene ${i + 1}`}</span>
               <span style={{ fontFamily: "var(--font-mono)", fontSize: 11, color: "var(--fg-1)" }}>{s.heading}</span>
               {s.set_id && setName(s.set_id) && <span style={monoMeta}>set: {setName(s.set_id)}</span>}
               {s.characters.length > 0 && <span style={monoMeta}>{s.characters.join(", ")}</span>}

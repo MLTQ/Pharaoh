@@ -1,5 +1,5 @@
-import React, { useEffect, useState } from "react";
-import { Icon, Wave } from "./components/shared/atoms";
+import React, { useEffect, useRef, useState } from "react";
+import { Icon } from "./components/shared/atoms";
 import { PyramidView } from "./components/pyramid/PyramidView";
 import { StoryBibleView } from "./components/pyramid/StoryBibleView";
 import { CharacterDesignerView } from "./components/characters/CharacterDesignerView";
@@ -52,10 +52,114 @@ function MeshViewerBadge() {
         pointerEvents: "none",
       }}
     >
-      ◇ mesh session
+      Mesh session
     </div>
   );
 }
+
+function formatSec(totalSec: number): string {
+  const safe = Math.max(0, Math.floor(totalSec));
+  const m = Math.floor(safe / 60).toString().padStart(2, "0");
+  const s = (safe % 60).toString().padStart(2, "0");
+  return `${m}:${s}`;
+}
+
+function formatVoiceModel(model: string): string {
+  if (model === "Clone") return "Voice Clone";
+  if (model === "VoiceDesign") return "Voice Design";
+  return "Preset Voice";
+}
+
+// Subscribes to whole-second position (1 Hz) so App never re-renders at 60 Hz.
+const TransportTimecode: React.FC<{ sceneDuration?: string }> = ({ sceneDuration }) => {
+  const sec = useAudioStore((s) => Math.floor(s.position));
+  const duration = useAudioStore((s) => s.duration);
+  const playing = useAudioStore((s) => s.playing !== null);
+  const totalLabel = playing && duration > 0 ? formatSec(duration) : (sceneDuration ?? "—");
+  return (
+    <span style={{ marginLeft: 12, fontFamily: "var(--font-mono)", fontSize: 11, color: "var(--fg-1)" }}>
+      {formatSec(sec)} / {totalLabel}
+    </span>
+  );
+};
+
+// Direct-DOM progress bar driven by audioStore.subscribe (0 React re-renders per frame).
+const TransportProgress: React.FC<{ sceneLabel: string; sceneDuration?: string }> = ({ sceneLabel, sceneDuration }) => {
+  const fillRef = useRef<HTMLDivElement>(null);
+  const playing = useAudioStore((s) => s.playing !== null);
+  const duration = useAudioStore((s) => s.duration);
+  const sec = useAudioStore((s) => Math.floor(s.position));
+  const seek = useAudioStore((s) => s.seek);
+
+  useEffect(() => {
+    const el = fillRef.current;
+    if (!el) return;
+    const sync = (pos: number, dur: number, isPlaying: boolean) => {
+      const frac = isPlaying && dur > 0 ? Math.max(0, Math.min(1, pos / dur)) : 0;
+      el.style.transform = `scaleX(${frac})`;
+    };
+    const st = useAudioStore.getState();
+    sync(st.position, st.duration, st.playing !== null);
+    if (!playing) return;
+    return useAudioStore.subscribe((state) => {
+      sync(state.position, state.duration, state.playing !== null);
+    });
+  }, [playing, duration]);
+
+  const remainingLabel = playing && duration > 0
+    ? `−${formatSec(Math.max(0, duration - sec))}`
+    : sceneDuration
+      ? sceneDuration
+      : "";
+
+  return (
+    <div className="tp-mini">
+      <span className="tp-mini-label">{sceneLabel}</span>
+      <div
+        onClick={(e) => {
+          if (!playing || duration <= 0) return;
+          const rect = e.currentTarget.getBoundingClientRect();
+          const frac = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
+          seek(frac * duration);
+        }}
+        title={playing ? "Click to seek" : undefined}
+        style={{
+          flex: 1,
+          height: 20,
+          display: "flex",
+          alignItems: "center",
+          cursor: playing && duration > 0 ? "pointer" : "default",
+        }}
+      >
+        <div style={{
+          width: "100%",
+          height: 3,
+          background: "var(--line-1)",
+          borderRadius: 2,
+          overflow: "hidden",
+        }}>
+          <div
+            ref={fillRef}
+            style={{
+              width: "100%",
+              height: "100%",
+              background: "var(--fg-1)",
+              transformOrigin: "left center",
+              transform: "scaleX(0)",
+              willChange: "transform",
+            }}
+          />
+        </div>
+      </div>
+      <span className="tp-time">{remainingLabel}</span>
+    </div>
+  );
+};
+
+const ConnectedJobQueue: React.FC = () => {
+  const jobs = useJobStore((s) => s.jobs);
+  return <JobQueue jobs={jobs} />;
+};
 
 // ── Rail = workspace switcher ────────────────────────────────────────────────
 //
@@ -94,23 +198,47 @@ const STATUS_COLOR: Record<string, string> = {
 };
 
 export default function App() {
-  const {
-    project, scenes, assets, activeSceneNo,
-    setActiveScene, updateScene, characters, realProjectId,
-    reloadProjectFromDisk, realScenes,
-  } = useProjectStore();
-  const { jobs, initListeners } = useJobStore();
-  const { view, rightTab, colorTemp, density, setView, setWorkspace, setRightTab, agentActiveUntil } = useUiStore();
+  const project = useProjectStore((s) => s.project);
+  const scenes = useProjectStore((s) => s.scenes);
+  const assets = useProjectStore((s) => s.assets);
+  const activeSceneNo = useProjectStore((s) => s.activeSceneNo);
+  const setActiveScene = useProjectStore((s) => s.setActiveScene);
+  const updateScene = useProjectStore((s) => s.updateScene);
+  const characters = useProjectStore((s) => s.characters);
+  const realProjectId = useProjectStore((s) => s.realProjectId);
+  const reloadProjectFromDisk = useProjectStore((s) => s.reloadProjectFromDisk);
+  const realScenes = useProjectStore((s) => s.realScenes);
+
+  const initListeners = useJobStore((s) => s.initListeners);
+  const runningJobs = useJobStore((s) => s.jobs.filter((j) => j.status === "running").length);
+  const ttsJobsRunning = useJobStore((s) => s.jobs.filter((j) => j.status === "running" && j.model === "tts").length);
+  const sfxJobsRunning = useJobStore((s) => s.jobs.filter((j) => j.status === "running" && j.model === "sfx").length);
+  const musicJobsRunning = useJobStore((s) => s.jobs.filter((j) => j.status === "running" && j.model === "music").length);
+  const sceneJobsRunning = ttsJobsRunning + sfxJobsRunning + musicJobsRunning;
+
+  const view = useUiStore((s) => s.view);
+  const rightTab = useUiStore((s) => s.rightTab);
+  const colorTemp = useUiStore((s) => s.colorTemp);
+  const density = useUiStore((s) => s.density);
+  const setView = useUiStore((s) => s.setView);
+  const setWorkspace = useUiStore((s) => s.setWorkspace);
+  const setRightTab = useUiStore((s) => s.setRightTab);
+  const agentActiveUntil = useUiStore((s) => s.agentActiveUntil);
   const activeWorkspace = WORKSPACE_OF[view];
-  // Transport state — single source of truth. audioStore is the real engine
-  // (HTMLAudioElement + RAF position tracking); the old usePlaybackStore stub
-  // has been removed.
+
+  // Transport state — narrow selectors so App never subscribes to 60 Hz position.
   const audioPlayingPath = useAudioStore((s) => s.playing);
-  const audioPositionSec = useAudioStore((s) => s.position);
-  const stopAudio       = useAudioStore((s) => s.stop);
+  const stopAudio = useAudioStore((s) => s.stop);
+  const seekAudio = useAudioStore((s) => s.seek);
   const isPlaying = audioPlayingPath !== null;
-  const positionMs = Math.round(audioPositionSec * 1000);
-  const { tts, sfx, music, post, dissect, pollHealth, initListeners: initModelListeners } = useModelStore();
+
+  const tts = useModelStore((s) => s.tts);
+  const sfx = useModelStore((s) => s.sfx);
+  const music = useModelStore((s) => s.music);
+  const post = useModelStore((s) => s.post);
+  const dissect = useModelStore((s) => s.dissect);
+  const pollHealth = useModelStore((s) => s.pollHealth);
+  const initModelListeners = useModelStore((s) => s.initListeners);
 
   const [_tick, setTick] = useState(0);
   useEffect(() => {
@@ -245,15 +373,6 @@ export default function App() {
   // back in the job queue.
   useEffect(() => { void useDissectStore.getState().resumeRunning(); }, []);
 
-  const runningJobs = jobs.filter((j) => j.status === "running").length;
-
-  const formatMs = (ms: number) => {
-    const total = Math.floor(ms / 1000);
-    const m = Math.floor(total / 60).toString().padStart(2, "0");
-    const s = (total % 60).toString().padStart(2, "0");
-    return `${m}:${s}`;
-  };
-
   // Project chooser popover anchor — toggled by the rail's folder icon.
   // Declared before the launcher early-return so hook order is stable across
   // realProjectId transitions (otherwise React errors on hook count change).
@@ -313,17 +432,17 @@ export default function App() {
 
   const breadcrumb = (() => {
     if (view === "pyramid")     return [{ k: "Project", v: project.title, active: true }];
-    if (view === "bible")       return [{ k: "Project", v: project.title }, { k: "Tier I", v: "Story Bible", active: true }];
-    if (view === "characters")  return [{ k: "Project", v: project.title }, { k: "Tier I", v: "Cast & Voices", active: true }];
-    if (view === "library")     return [{ k: "Project", v: project.title }, { k: "Tier I", v: "Character Library", active: true }];
+    if (view === "bible")       return [{ k: "Project", v: project.title }, { k: "Story", v: "Story Bible", active: true }];
+    if (view === "characters")  return [{ k: "Project", v: project.title }, { k: "Story", v: "Cast & Voices", active: true }];
+    if (view === "library")     return [{ k: "Project", v: project.title }, { k: "Story", v: "Character Library", active: true }];
     if (view === "dissect")     return [{ k: "Project", v: project.title }, { k: "Source", v: "Dissect", active: true }];
     if (view === "settings")    return [{ k: "Project", v: project.title }, { k: "App", v: "Settings", active: true }];
     if (view === "models")      return [{ k: "Project", v: project.title }, { k: "App", v: "Models", active: true }];
-    if (view === "clip-studio") return [{ k: "Project", v: project.title }, { k: "Post", v: "Clip Studio", active: true }];
-    if (view === "upscale")     return [{ k: "Project", v: project.title }, { k: "Post", v: "Audio Upscale", active: true }];
-    if (view === "final")       return [{ k: "Project", v: project.title }, { k: "Post", v: "Final Assembly", active: true }];
+    if (view === "clip-studio") return [{ k: "Project", v: project.title }, { k: "Polish", v: "Clip Studio", active: true }];
+    if (view === "upscale")     return [{ k: "Project", v: project.title }, { k: "Polish", v: "Audio Upscale", active: true }];
+    if (view === "final")       return [{ k: "Project", v: project.title }, { k: "Polish", v: "Final Assembly", active: true }];
     if (view === "composition" && scene) {
-      return [{ k: "Project", v: project.title }, { k: "Tier II", v: scene.no }, { k: "Composition", v: scene.title, active: true }];
+      return [{ k: "Project", v: project.title }, { k: "Scenes", v: scene.no }, { k: "Compose", v: scene.title, active: true }];
     }
     if (view === "tts" && scene)   return [{ k: "Project", v: project.title }, { k: scene.no, v: scene.title }, { k: "Generate", v: "Dialogue", active: true }];
     if (view === "sfx" && scene)   return [{ k: "Project", v: project.title }, { k: scene.no, v: scene.title }, { k: "Generate", v: "Sound design", active: true }];
@@ -334,19 +453,12 @@ export default function App() {
   // Sidebar header is now keyed by workspace, not view.
   const sidebarTitle: Record<WorkspaceId, { eyebrow: string; title: string }> = {
     pyramid: { eyebrow: "Project", title: "Pyramid" },
-    story:   { eyebrow: "Tier I",  title: "Story" },
-    scenes:  { eyebrow: "Tier II", title: "Scenes" },
-    polish:  { eyebrow: "Post",    title: "Polish" },
+    story:   { eyebrow: "Project", title: "Story" },
+    scenes:  { eyebrow: "Project", title: "Scenes" },
+    polish:  { eyebrow: "Project", title: "Polish" },
     app:     { eyebrow: "App",     title: "Settings" },
   };
   const sidebar = sidebarTitle[activeWorkspace];
-
-  // Per-channel running-job counts (powers per-channel color dots on the
-  // Scenes rail icon and the badges on each Scene sub-tab).
-  const ttsJobsRunning = jobs.filter((j) => j.status === "running" && j.model === "tts").length;
-  const sfxJobsRunning = jobs.filter((j) => j.status === "running" && j.model === "sfx").length;
-  const musicJobsRunning = jobs.filter((j) => j.status === "running" && j.model === "music").length;
-  const sceneJobsRunning = ttsJobsRunning + sfxJobsRunning + musicJobsRunning;
 
   return (
     <div className="app">
@@ -395,7 +507,6 @@ export default function App() {
                 <span style={{
                   width: 6, height: 6, borderRadius: "50%",
                   background: STATUS_COLOR[s] ?? "var(--fg-4)",
-                  boxShadow: s === "online" ? `0 0 4px ${STATUS_COLOR[s]}` : "none",
                 }} />
                 {label}
               </span>
@@ -405,16 +516,15 @@ export default function App() {
 
         <div className="status-pills">
           {project.lastSync && (
-            <span className="status-pill"><span className="dot" /> autosaved {project.lastSync.split(" ")[1]}</span>
+            <span style={{ color: "var(--fg-4)", fontSize: 10 }}>Saved {project.lastSync.split(" ")[1]}</span>
           )}
           {runningJobs > 0 && (
             <span className="status-pill"><span className="dot warn" /> {runningJobs} job{runningJobs !== 1 ? "s" : ""} running</span>
           )}
         </div>
         {agentActive && (
-          <div className="agent-pill">
+          <div className="agent-pill" style={{ paddingRight: 10 }}>
             <span className="pulse" /> Agent active
-            <button>Take over</button>
           </div>
         )}
       </div>
@@ -443,19 +553,19 @@ export default function App() {
                   {ttsJobsRunning > 0 && (
                     <span title={`${ttsJobsRunning} voice job${ttsJobsRunning !== 1 ? "s" : ""}`} style={{
                       width: 6, height: 6, borderRadius: "50%",
-                      background: "var(--tts)", boxShadow: "0 0 4px var(--tts)",
+                      background: "var(--tts)",
                     }} />
                   )}
                   {sfxJobsRunning > 0 && (
                     <span title={`${sfxJobsRunning} sound job${sfxJobsRunning !== 1 ? "s" : ""}`} style={{
                       width: 6, height: 6, borderRadius: "50%",
-                      background: "var(--sfx)", boxShadow: "0 0 4px var(--sfx)",
+                      background: "var(--sfx)",
                     }} />
                   )}
                   {musicJobsRunning > 0 && (
                     <span title={`${musicJobsRunning} score job${musicJobsRunning !== 1 ? "s" : ""}`} style={{
                       width: 6, height: 6, borderRadius: "50%",
-                      background: "var(--music)", boxShadow: "0 0 4px var(--music)",
+                      background: "var(--music)",
                     }} />
                   )}
                 </span>
@@ -512,7 +622,7 @@ export default function App() {
           {/* ── STORY workspace ───────────────────────────────────── */}
           {activeWorkspace === "story" && (
             <>
-              <div className="side-section">Tier I · Story</div>
+              <div className="side-section">Story</div>
               <div className={`side-item ${view === "bible" ? "active" : ""}`} onClick={() => setView("bible")}>
                 <span className="ico"><Icon name="book" style={{ width: 14, height: 14 }} /></span>
                 <span>Story Bible</span>
@@ -556,7 +666,7 @@ export default function App() {
           {/* ── SCENES workspace ──────────────────────────────────── */}
           {activeWorkspace === "scenes" && (
             <>
-              <div className="side-section">Tier II · Scenes</div>
+              <div className="side-section">Scenes</div>
               {scenes.length === 0 && (
                 <div style={{ padding: "8px 14px", fontSize: 11, color: "var(--fg-4)", fontStyle: "italic" }}>
                   No scenes yet
@@ -581,7 +691,7 @@ export default function App() {
                   <span style={{ display: "flex", flexDirection: "column", gap: 1, minWidth: 0 }}>
                     <span style={{ fontSize: 12 }}>{s.no} · {s.title}</span>
                     <span style={{ fontFamily: "var(--font-mono)", fontSize: 9.5, color: "var(--fg-3)", letterSpacing: "0.04em" }}>
-                      {s.duration} · rev.{s.rev}
+                      {s.duration}
                     </span>
                   </span>
                 </div>
@@ -605,7 +715,7 @@ export default function App() {
           {/* ── POLISH workspace ──────────────────────────────────── */}
           {activeWorkspace === "polish" && (
             <>
-              <div className="side-section">Post · Polish</div>
+              <div className="side-section">Polish</div>
               <div className={`side-item ${view === "clip-studio" ? "active" : ""}`} onClick={() => setView("clip-studio")}>
                 <span className="ico" style={{ color: "var(--fg-1)" }}><Icon name="fit" style={{ width: 14, height: 14 }} /></span>
                 <span>Clip Studio</span>
@@ -700,7 +810,6 @@ export default function App() {
                       width: 7, height: 7, borderRadius: "50%",
                       background: tab.accent,
                       opacity: isActive ? 1 : 0.55,
-                      boxShadow: jobBadge > 0 ? `0 0 5px ${tab.accent}` : "none",
                     }} />
                   )}
                   {tab.label}
@@ -732,7 +841,7 @@ export default function App() {
             cast={characters.map((c) => ({
               id: c.id,
               name: c.name,
-              voice: `${c.voice_assignment.model}${c.voice_assignment.rvc?.enabled && c.voice_assignment.rvc.model_path ? " + voice lock" : ""}`,
+              voice: `${formatVoiceModel(c.voice_assignment.model)}${c.voice_assignment.rvc?.enabled && c.voice_assignment.rvc.model_path ? " + Voice Lock" : ""}`,
               scenes: realScenes.filter((s) => s.characters.includes(c.name) || s.characters.includes(c.id)).length,
             }))}
             activeSceneNo={activeSceneNo}
@@ -798,7 +907,7 @@ export default function App() {
           <ErrorBoundary label="This panel" resetKey={rightTab}>
           {rightTab === "agent"  && <AgentFeed log={[]} />}
           {rightTab === "assets" && <AssetBrowser assets={assets} />}
-          {rightTab === "jobs"   && <JobQueue jobs={jobs} />}
+          {rightTab === "jobs"   && <ConnectedJobQueue />}
           </ErrorBoundary>
         </div>
       </div>
@@ -806,7 +915,15 @@ export default function App() {
       {/* ── TRANSPORT ───────────────────────────────────────────────────── */}
       <div className="transport">
         <div className="tp-controls">
-          <button className="tp-btn"><Icon name="skip_back" style={{ width: 14, height: 14 }} /></button>
+          <button
+            className="tp-btn"
+            onClick={() => seekAudio(0)}
+            disabled={!audioPlayingPath}
+            title="Back to start"
+            style={!audioPlayingPath ? { opacity: 0.4, cursor: "default" } : undefined}
+          >
+            <Icon name="skip_back" style={{ width: 14, height: 14 }} />
+          </button>
           {/* When audio is actually playing, the button stops it. When idle,
               there's nothing to "play" without a clip selected — the per-clip
               PlayButtons elsewhere are how users initiate playback. */}
@@ -819,23 +936,12 @@ export default function App() {
           >
             <Icon name={isPlaying ? "pause" : "play"} style={{ width: 12, height: 12 }} />
           </button>
-          <button className="tp-btn"><Icon name="skip_fwd" style={{ width: 14, height: 14 }} /></button>
-          <button className="tp-btn" style={{ color: "oklch(0.78 0.14 30)" }}>
-            <Icon name="record" style={{ width: 14, height: 14 }} />
-          </button>
-          <span style={{ marginLeft: 12, fontFamily: "var(--font-mono)", fontSize: 11, color: "var(--fg-1)" }}>
-            {formatMs(positionMs)} / {scene?.duration ?? "—"}
-          </span>
+          <TransportTimecode sceneDuration={scene?.duration} />
         </div>
-        <div className="tp-mini">
-          <span className="tp-mini-label">{scene ? `${scene.no} · ${scene.title}` : "No scene"}</span>
-          {scene && (
-            <div className="tp-wave">
-              <Wave width={500} height={24} seed={scene.no.charCodeAt(2)} count={140} color="var(--fg-2)" opacity={0.65} />
-            </div>
-          )}
-          <span className="tp-time">{scene ? `−${scene.duration}` : ""}</span>
-        </div>
+        <TransportProgress
+          sceneLabel={scene ? `${scene.no} · ${scene.title}` : "No scene"}
+          sceneDuration={scene?.duration}
+        />
         <div className="tp-meta">
           {renderMeta ? (() => {
             // Spec compliance: green if within 1 LU of target, yellow within 2,

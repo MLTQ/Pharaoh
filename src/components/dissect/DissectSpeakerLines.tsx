@@ -23,7 +23,8 @@ function fmtTime(s: number): string {
 }
 
 const LinePlay: React.FC<{ importId: string; turn: DissectTurn }> = ({ importId, turn }) => {
-  const { playing, toggle } = useAudioStore();
+  const playing = useAudioStore((s) => s.playing);
+  const toggle = useAudioStore((s) => s.toggle);
   const [path, setPath] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const active = !!path && playing === path;

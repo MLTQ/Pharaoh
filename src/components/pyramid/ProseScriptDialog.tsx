@@ -109,9 +109,9 @@ export const ProseScriptDialog: React.FC<{ onClose: () => void }> = ({ onClose }
                 <input type="checkbox" checked={intros} onChange={(e) => setIntros(e.target.checked)} />
                 Name voices on their first line in a scene
               </label>
-              <label style={{ display: "flex", alignItems: "center", gap: 6, fontSize: 11.5, color: "var(--fg-2)" }} title="Claude picks speakers, scenes and sound cues (needs an Anthropic API key). Off: dialogue tags and turn-taking only, no cues.">
+              <label style={{ display: "flex", alignItems: "center", gap: 6, fontSize: 11.5, color: "var(--fg-2)" }} title="AI picks speakers, scenes, and sound cues (requires an AI API key in Settings). Off: uses dialogue tags only.">
                 <input type="checkbox" checked={useClaude} onChange={(e) => setUseClaude(e.target.checked)} />
-                Use Claude
+                AI assist
               </label>
               <div style={{ flex: 1 }} />
               <button className="btn btn-sm" onClick={onClose}>Cancel</button>
@@ -128,7 +128,7 @@ export const ProseScriptDialog: React.FC<{ onClose: () => void }> = ({ onClose }
               <span>{s!.narration_lines} narration</span>
               <span>{s!.cues} cues</span>
               <span>{s!.intros_added + s!.tags_named} voices named</span>
-              <span>{result.mode === "claude" ? `by ${result.model}` : "from dialogue tags"}</span>
+              <span>{result.mode === "claude" ? "with AI assist" : "from dialogue tags"}</span>
             </div>
             {result.note && <div style={{ fontSize: 11, color: "var(--fg-3)" }}>{result.note}.</div>}
             {result.new_characters.length > 0 && (

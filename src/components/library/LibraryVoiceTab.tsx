@@ -80,7 +80,7 @@ export const LibraryVoiceTab: React.FC<{
     const character = await ensureSaved();
     if (!character?.library_id || !projectsDir) return;
     const gold = character.voice_assignment.ref_audio_path;
-    if (!gold) { setCloneError("Pick a gold reference clip first (the dot)."); return; }
+    if (!gold) { setCloneError("Pick a primary reference clip first."); return; }
     const text = (cloneLine || voiceDesignTestLine || DEFAULT_TEST_LINE).trim();
     setCloning(true);
     setCloneError(null);
@@ -407,7 +407,7 @@ export const LibraryVoiceTab: React.FC<{
       const runningDesign = jobs.some((j) => j.scene_slug === slug && j.row_index === LIBRARY_DESIGN_ROW && (j.status === "running" || j.status === "pending"));
       return (
         <>
-          {runningDesign && <RunningBadge label="Synthesising voice…" />}
+          {runningDesign && <RunningBadge label="Synthesizing voice…" />}
           {designJobs.length === 0 && !runningDesign && (
             <EmptyTakes label="No takes yet — write a description and generate above." />
           )}
@@ -442,11 +442,11 @@ export const LibraryVoiceTab: React.FC<{
           className="btn btn-sm"
           onClick={handleUploadCharacterReference}
           disabled={!character.library_id || saving}
-          title="Pick one or more audio files — each becomes a candidate reference. Use the radio dot to choose the gold."
+          title="Pick one or more audio files as reference candidates. Use the radio dot to choose the primary reference."
         >+ Upload…</button>
       </div>
       <p style={{ fontSize: 10.5, color: "var(--fg-4)", marginBottom: 10, lineHeight: 1.6 }}>
-        Multiple uploads are kept as separate candidates. The dot picks the "gold" — the single file the voice is cloned from. Approved Voice Design takes are also added here.
+        Multiple uploads are kept as separate candidates. Select the dot to choose the primary reference used for voice cloning. Approved Voice Design takes are also added here.
       </p>
 
       {(() => {
@@ -457,7 +457,7 @@ export const LibraryVoiceTab: React.FC<{
           return (
             <div style={{
               padding: "10px 12px", marginBottom: 10,
-              border: "1px dashed var(--line-2)", borderRadius: "var(--r)",
+              border: "1px dashed var(--line-2)", borderRadius: "var(--radius)",
               color: "var(--fg-4)", fontSize: 11, lineHeight: 1.6,
             }}>
               No reference audio yet. Generate one with Voice Design above, or upload existing recordings with + Upload…
@@ -492,9 +492,9 @@ export const LibraryVoiceTab: React.FC<{
                 className="btn btn-sm"
                 onClick={handleConcatCharacterSources}
                 disabled={saving}
-                title="Concatenate all sources into one longer derived WAV and use that as the gold. Useful when you want a richer speaker embedding from multiple takes."
-                style={{ alignSelf: "flex-start", marginTop: 4, fontFamily: "var(--font-mono)", fontSize: 10 }}
-              >Concatenate all → gold</button>
+                title="Combine all reference takes into one longer clip and set it as the primary reference."
+                style={{ alignSelf: "flex-start", marginTop: 4 }}
+              >Combine all takes</button>
             )}
           </div>
         );
@@ -503,7 +503,7 @@ export const LibraryVoiceTab: React.FC<{
       <label style={labelStyle}>
         Reference transcript{" "}
         <span style={{ color: "var(--fg-4)", fontWeight: 400, textTransform: "none", letterSpacing: 0 }}>
-          — optional, helps ICL mode
+          — optional (improves voice matching)
         </span>
       </label>
       <input
@@ -517,18 +517,16 @@ export const LibraryVoiceTab: React.FC<{
         placeholder="What is spoken in the reference audio…"
       />
 
-      {/* Speak with this voice — the TTS port (Breeze, or Qwen3-TTS) clones the gold clip */}
+      {/* Speak with this voice */}
       <div style={{
         margin: "4px 0 16px", padding: "12px 12px 10px",
-        border: "1px solid var(--line-2)", borderRadius: "var(--r)", background: "var(--bg-1)",
+        border: "1px solid var(--line-2)", borderRadius: "var(--radius)", background: "var(--bg-1)",
       }}>
         <label style={{ ...labelStyle, marginBottom: 4 }}>Speak with this voice</label>
         <p style={{ fontSize: 10.5, color: "var(--fg-4)", marginBottom: 8, lineHeight: 1.6 }}>
           {engine === "breeze"
-            ? <>Breeze clones the gold clip above and performs the line the way the direction says. Scene
-              dialogue for this character works the same way. Vocal events like [laughs] or [sighs] are performed.</>
-            : <>Qwen3-TTS clones the gold clip above (Breeze isn't running, so the direction isn't performed).
-              Scene dialogue for this character uses the same clone.</>}
+            ? "Audition this character's primary reference voice with optional delivery direction and vocal cues like [laughs] or [sighs]."
+            : "Audition this character's primary reference voice. Delivery direction is supported when the Breeze voice engine is active."}
         </p>
         <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
           <input
@@ -543,7 +541,7 @@ export const LibraryVoiceTab: React.FC<{
             className="btn btn-primary"
             onClick={handleClone}
             disabled={cloning || !character.voice_assignment.ref_audio_path}
-            title={character.voice_assignment.ref_audio_path ? "Generate this line in the gold reference's voice" : "Pick a gold reference first"}
+            title={character.voice_assignment.ref_audio_path ? "Generate this line in the primary reference voice" : "Pick a primary reference first"}
             style={{ background: "var(--tts)", borderColor: "var(--tts)", color: "var(--bg-1)", flexShrink: 0 }}
           >{cloning ? "Sending…" : "Speak"}</button>
         </div>

@@ -58,6 +58,7 @@ interface AudioState {
   duration: number;        // seconds
   position: number;        // seconds, raf-updated
   play: (path: string, offsetSeconds?: number, stopAtSeconds?: number | null) => Promise<void>;
+  seek: (seconds: number) => void;
   stop: () => void;
   toggle: (path: string) => Promise<void>;
   playSequence: (paths: string[]) => Promise<void>;
@@ -71,6 +72,16 @@ export const useAudioStore = create<AudioState>((set, get) => ({
   stop: () => {
     stopCurrent();
     set({ playing: null, position: 0 });
+  },
+
+  seek: (seconds: number) => {
+    const audio = _audio;
+    const { playing, duration } = get();
+    if (!audio || !playing) return;
+    const maxDur = Number.isFinite(audio.duration) && audio.duration > 0 ? audio.duration : duration;
+    const clamped = Math.max(0, maxDur > 0 ? Math.min(seconds, maxDur) : seconds);
+    audio.currentTime = clamped;
+    set({ position: clamped });
   },
 
   play: async (path: string, offsetSeconds = 0, stopAtSeconds: number | null = null) => {

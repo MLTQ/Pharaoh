@@ -10,13 +10,12 @@ export const AgentFeed: React.FC<AgentFeedProps> = ({ log }) => (
   <div className="agent-feed">
     <div className="asset-group-head">
       <span>AGENT ACTIVITY</span>
-      <span style={{ color: "var(--agent)" }}>● live</span>
+      {log.length > 0 && <span style={{ color: "var(--fg-3)" }}>{log.length}</span>}
     </div>
     {log.length === 0 ? (
       <EmptyState
-        icon="sparkle"
-        title="No agent activity yet"
-        body="Generations and agent suggestions appear here as they happen."
+        title="No activity yet"
+        body="Agent actions and suggestions will appear here."
         compact
       />
     ) : (

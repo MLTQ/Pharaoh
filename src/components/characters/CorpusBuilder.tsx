@@ -12,6 +12,7 @@
  */
 
 import React, { useState, useEffect, useCallback } from "react";
+import { Icon } from "../shared/atoms";
 import type { Character } from "../../lib/types";
 import {
   importAudioFilesIntoCorpus,
@@ -265,7 +266,7 @@ export const CorpusBuilder: React.FC<CorpusBuilderProps> = ({
         padding: "8px 12px",
         background: `color-mix(in oklch, ${rColor} 8%, var(--bg-2))`,
         border: `1px solid color-mix(in oklch, ${rColor} 30%, var(--line-1))`,
-        borderRadius: "var(--r)",
+        borderRadius: "var(--radius)",
       }}>
         <span style={{
           width: 8,
@@ -333,7 +334,7 @@ export const CorpusBuilder: React.FC<CorpusBuilderProps> = ({
           padding: "8px 12px",
           background: "color-mix(in oklch, var(--sfx) 8%, var(--bg-2))",
           border: "1px solid color-mix(in oklch, var(--sfx) 35%, var(--line-1))",
-          borderRadius: "var(--r)",
+          borderRadius: "var(--radius)",
           fontSize: 11,
           color: "var(--sfx)",
         }}>
@@ -344,14 +345,15 @@ export const CorpusBuilder: React.FC<CorpusBuilderProps> = ({
       {/* ── From the recording ── */}
       {fromRecording && (
         <div style={{
-          border: `1px solid color-mix(in oklch, ${STAGE_COLOR} 45%, var(--line-1))`, borderRadius: "var(--r)",
+          border: `1px solid color-mix(in oklch, ${STAGE_COLOR} 45%, var(--line-1))`, borderRadius: "var(--radius)",
           padding: "10px 12px", marginBottom: 12, background: `color-mix(in oklch, ${STAGE_COLOR} 5%, var(--bg-1))`,
         }}>
           <div style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
             <button className="btn btn-primary" disabled={importing} onClick={handleFromRecording}
-                    style={{ background: STAGE_COLOR, borderColor: STAGE_COLOR, color: "var(--bg-0)", fontFamily: "var(--font-mono)", fontSize: 11 }}
+                    style={{ background: STAGE_COLOR, borderColor: STAGE_COLOR, color: "var(--bg-0)" }}
                     title="Fill the corpus with this character's own clean lines from the dissected recording">
-              {importing ? "Adding…" : "⤓ Use lines from the recording"}
+              <Icon name="download" style={{ width: 12, height: 12 }} />
+              {importing ? "Adding…" : "Use lines from the recording"}
             </button>
             <label style={{ fontSize: 10.5, color: "var(--fg-3)", display: "flex", alignItems: "center", gap: 4 }}>
               up to

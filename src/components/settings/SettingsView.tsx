@@ -159,10 +159,9 @@ export const SettingsView: React.FC = () => {
   const sfxHealth = healthMap.sfx as SfxServerHealth | null;
 
   return (
-    <div className="panel-view" style={{ overflowY: "auto" }}>
+    <div className="panel-view" style={{ overflowY: "auto", gridTemplateColumns: "minmax(0, 1fr)" }}>
       <div style={{ maxWidth: 780, padding: "28px 32px" }}>
-        <div style={{ marginBottom: 28 }}>
-          <div className="eyebrow" style={{ marginBottom: 4 }}>Pharaoh</div>
+        <div style={{ marginBottom: 24 }}>
           <h1 style={{ fontSize: 22, fontWeight: 600, margin: 0, lineHeight: 1.2 }}>Settings</h1>
           <div style={{ fontSize: 12, color: "var(--fg-3)", marginTop: 6 }}>
             Inference server URLs and model downloads. Use the <strong>Models</strong> tab to load and unload models.
@@ -170,17 +169,9 @@ export const SettingsView: React.FC = () => {
         </div>
 
         {/* ── Memory settings ───────────────────────────────────────────── */}
-        <div style={{ marginBottom: 24 }}>
-          <div className="eyebrow" style={{ marginBottom: 12 }}>Memory</div>
-          <div style={{
-            border: "1px solid var(--line-1)",
-            background: "var(--bg-1)",
-            borderRadius: 3,
-            padding: "12px 16px",
-            display: "flex",
-            alignItems: "center",
-            gap: 14,
-          }}>
+        <div style={{ marginBottom: 24, padding: "14px 0", borderTop: "1px solid var(--line-1)", borderBottom: "1px solid var(--line-1)" }}>
+          <div className="kicker" style={{ marginBottom: 10 }}>Memory</div>
+          <div style={{ display: "flex", alignItems: "center", gap: 12 }}>
             <input
               id="single-model-mode"
               type="checkbox"
@@ -204,7 +195,7 @@ export const SettingsView: React.FC = () => {
 
         {/* ── Server cards ─────────────────────────────────────────────── */}
         <div style={{ marginBottom: 12, display: "flex", alignItems: "baseline", gap: 12 }}>
-          <div className="eyebrow">Inference servers</div>
+          <div className="kicker">Inference servers</div>
           <button
             onClick={() => handleSplitToggle(!splitServers)}
             style={{
