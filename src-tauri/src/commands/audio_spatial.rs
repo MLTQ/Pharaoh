@@ -45,6 +45,7 @@
 
 use crate::error::{Error, Result};
 use serde::Deserialize;
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 /// One waypoint on a spatial trajectory.
@@ -252,10 +253,110 @@ pub fn load_spaces_with_availability() -> Vec<SpaceEntry> {
         .collect()
 }
 
+/// Pre-resolved HRTF SOFA file and room IR catalog for a scene render,
+/// avoiding redundant filesystem walks and `spaces.json` parses per clip.
+#[derive(Debug, Clone)]
+pub struct SpatialContext {
+    pub sofa_path: Option<PathBuf>,
+    spaces: HashMap<String, (PathBuf, f32)>,
+}
+
+impl SpatialContext {
+    /// Resolve `.sofa` and `spaces.json` once per render.
+    pub fn load() -> Self {
+        let sofa_path = find_sofa_file();
+        let mut spaces = HashMap::new();
+        if let Some(dir) = find_spaces_dir() {
+            let manifest_path = dir.join("spaces.json");
+            if let Ok(bytes) = std::fs::read(&manifest_path) {
+                if let Ok(manifest) = serde_json::from_slice::<SpacesManifest>(&bytes) {
+                    for sp in manifest.spaces {
+                        if !space_is_set(&sp.slug) {
+                            continue;
+                        }
+                        if let Some(file) = sp.file {
+                            let ir_path = dir.join(file);
+                            if ir_path.is_file() {
+                                spaces.insert(sp.slug, (ir_path, sp.default_wet.clamp(0.0, 1.0)));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        Self { sofa_path, spaces }
+    }
+
+    /// Look up a space slug in the pre-loaded catalog.
+    pub fn resolve_space(&self, slug: &str) -> Option<(&Path, f32)> {
+        if !space_is_set(slug) {
+            return None;
+        }
+        self.spaces
+            .get(slug.trim())
+            .map(|(p, w)| (p.as_path(), *w))
+    }
+}
+
+/// Compute a deterministic hex hash for caching a spatial prerender under
+/// `<scene>/.spatial/<hash>.wav`. Keyed by source file identity (path, mtime,
+/// length), spatial parameters (azimuth, elevation, path_json, space_id, wet),
+/// and the resolved SOFA path so any change invalidates the cached WAV.
+pub fn spatial_cache_key(
+    source_path: &Path,
+    spatial_azimuth: &str,
+    spatial_elevation: &str,
+    spatial_path: &str,
+    space_id: &str,
+    wet: f32,
+    sofa_path: Option<&Path>,
+) -> String {
+    let meta = std::fs::metadata(source_path).ok();
+    let source_mtime_ns: u128 = meta
+        .as_ref()
+        .and_then(|m| m.modified().ok())
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let source_len: u64 = meta.as_ref().map(|m| m.len()).unwrap_or(0);
+
+    // Deterministic 128-bit FNV-1a hash (no extra crate dependency).
+    const OFFSET: u128 = 0x6c62272e07bb014262b821756295c58d;
+    const PRIME: u128 = 0x0000000001000000000000000000013b;
+    let mut h: u128 = OFFSET;
+    let mut feed = |bytes: &[u8]| {
+        for &b in bytes {
+            h ^= b as u128;
+            h = h.wrapping_mul(PRIME);
+        }
+        h ^= 0xff;
+        h = h.wrapping_mul(PRIME);
+    };
+
+    feed(source_path.to_string_lossy().as_bytes());
+    feed(&source_mtime_ns.to_le_bytes());
+    feed(&source_len.to_le_bytes());
+    feed(spatial_azimuth.trim().as_bytes());
+    feed(spatial_elevation.trim().as_bytes());
+    feed(spatial_path.trim().as_bytes());
+    feed(space_id.trim().as_bytes());
+    let wet_quant = ((wet.clamp(0.0, 1.0) * 10_000.0).round() as u32).to_le_bytes();
+    feed(&wet_quant);
+    feed(
+        sofa_path
+            .map(|p| p.to_string_lossy())
+            .unwrap_or_default()
+            .as_bytes(),
+    );
+
+    format!("{:032x}", h)
+}
+
 /// Resolve a space slug to its (IR path, default_wet) pair. Returns `None`
 /// for the dry/anechoic baseline, for an unknown slug, or when the IR file
 /// is missing on disk (the renderer skips convolution in that case rather
 /// than failing the whole render).
+#[allow(dead_code)]
 pub fn find_space_ir(slug: &str) -> Option<(PathBuf, f32)> {
     if !space_is_set(slug) {
         return None;
@@ -466,20 +567,7 @@ fn spatial_segment(
     )
 }
 
-/// Prerender a single clip with binaural placement and/or room reverb.
-///
-/// Pipeline:
-///   1. *Binaural stage* — sofalizer with the HRTF SOFA, or the ITD/ILD
-///      approximation when no SOFA is installed. Trajectories segment the
-///      input into ≤32 chunks rendered at interpolated (az, el) and
-///      concatted. When no spatial position is set this stage is a
-///      passthrough that just normalizes to 48 kHz stereo.
-///   2. *Space stage* — `afir` convolution against the chosen room IR,
-///      mixed wet/dry by `wet`. Skipped when `space_ir` is `None`.
-///
-/// At least one stage must be active — the caller checks `row_needs_prerender`
-/// before invoking. Writes 48 kHz / 24-bit / stereo PCM to `output_path`.
-pub fn prerender_spatialized_clip(
+fn build_spatial_ffmpeg_args(
     input_path: &Path,
     output_path: &Path,
     spatial_azimuth: &str,
@@ -487,7 +575,8 @@ pub fn prerender_spatialized_clip(
     spatial_path: &str,
     space_ir: Option<&Path>,
     wet: f32,
-) -> Result<()> {
+    sofa_ref: Option<&Path>,
+) -> Vec<String> {
     let az_static = spatial_azimuth
         .trim()
         .parse::<f32>()
@@ -500,18 +589,10 @@ pub fn prerender_spatialized_clip(
         .clamp(-90.0, 90.0);
 
     let waypoints = parse_waypoints(spatial_path);
-    let sofa = find_sofa_file();
-    let sofa_ref = sofa.as_deref();
 
     // Duration is needed for trajectory segmentation. Pull it from the WAV
     // header — if that fails for any reason, treat the clip as static.
     let duration_sec = wav_duration_seconds(input_path).unwrap_or(0.0);
-
-    if let Some(parent) = output_path.parent() {
-        std::fs::create_dir_all(parent).map_err(|e| {
-            Error::Other(format!("create spatial temp dir {}: {}", parent.display(), e))
-        })?;
-    }
 
     let has_spatial = row_needs_spatial(spatial_azimuth, spatial_path);
 
@@ -612,6 +693,48 @@ pub fn prerender_spatialized_clip(
         "pcm_s24le".into(),
         output_str,
     ]);
+    args
+}
+
+/// Prerender a single clip with binaural placement and/or room reverb (sync).
+///
+/// Pipeline:
+///   1. *Binaural stage* — sofalizer with the HRTF SOFA, or the ITD/ILD
+///      approximation when no SOFA is installed. Trajectories segment the
+///      input into ≤32 chunks rendered at interpolated (az, el) and
+///      concatted. When no spatial position is set this stage is a
+///      passthrough that just normalizes to 48 kHz stereo.
+///   2. *Space stage* — `afir` convolution against the chosen room IR,
+///      mixed wet/dry by `wet`. Skipped when `space_ir` is `None`.
+///
+/// At least one stage must be active — the caller checks `row_needs_prerender`
+/// before invoking. Writes 48 kHz / 24-bit / stereo PCM to `output_path`.
+#[cfg_attr(not(test), allow(dead_code))]
+pub fn prerender_spatialized_clip(
+    input_path: &Path,
+    output_path: &Path,
+    spatial_azimuth: &str,
+    spatial_elevation: &str,
+    spatial_path: &str,
+    space_ir: Option<&Path>,
+    wet: f32,
+) -> Result<()> {
+    let sofa = find_sofa_file();
+    if let Some(parent) = output_path.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| {
+            Error::Other(format!("create spatial temp dir {}: {}", parent.display(), e))
+        })?;
+    }
+    let args = build_spatial_ffmpeg_args(
+        input_path,
+        output_path,
+        spatial_azimuth,
+        spatial_elevation,
+        spatial_path,
+        space_ir,
+        wet,
+        sofa.as_deref(),
+    );
 
     let out = std::process::Command::new("ffmpeg")
         .args(&args)
@@ -624,6 +747,73 @@ pub fn prerender_spatialized_clip(
             &stderr[..stderr.len().min(1500)]
         )));
     }
+    Ok(())
+}
+
+/// Async version of [`prerender_spatialized_clip`] using `tokio::process::Command`,
+/// a pre-resolved SOFA path, and atomic temp-file rename so failed runs never
+/// poison the scene's `.spatial/` cache.
+pub async fn prerender_spatialized_clip_async(
+    input_path: &Path,
+    output_path: &Path,
+    spatial_azimuth: &str,
+    spatial_elevation: &str,
+    spatial_path: &str,
+    space_ir: Option<&Path>,
+    wet: f32,
+    sofa_path: Option<&Path>,
+) -> Result<()> {
+    if let Some(parent) = output_path.parent() {
+        tokio::fs::create_dir_all(parent).await.map_err(|e| {
+            Error::Other(format!("create spatial cache dir {}: {}", parent.display(), e))
+        })?;
+    }
+
+    let tmp_name = format!(
+        "{}.{}.tmp.wav",
+        output_path
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("spatial"),
+        uuid::Uuid::new_v4().simple()
+    );
+    let tmp_path = output_path.with_file_name(tmp_name);
+
+    let args = build_spatial_ffmpeg_args(
+        input_path,
+        &tmp_path,
+        spatial_azimuth,
+        spatial_elevation,
+        spatial_path,
+        space_ir,
+        wet,
+        sofa_path,
+    );
+
+    let out = tokio::process::Command::new("ffmpeg")
+        .args(&args)
+        .output()
+        .await
+        .map_err(|e| {
+            let _ = std::fs::remove_file(&tmp_path);
+            Error::Other(format!("ffmpeg not found (install ffmpeg): {}", e))
+        })?;
+    if !out.status.success() {
+        let _ = tokio::fs::remove_file(&tmp_path).await;
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        return Err(Error::Other(format!(
+            "spatial prerender failed:\n{}",
+            &stderr[..stderr.len().min(1500)]
+        )));
+    }
+    tokio::fs::rename(&tmp_path, output_path).await.map_err(|e| {
+        let _ = std::fs::remove_file(&tmp_path);
+        Error::Other(format!(
+            "finalize spatial cache file {}: {}",
+            output_path.display(),
+            e
+        ))
+    })?;
     Ok(())
 }
 

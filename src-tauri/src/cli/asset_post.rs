@@ -270,7 +270,8 @@ pub(super) async fn post_process(input_path: &str, rest: &[String]) -> Result<()
         lowpass_hz: flag_opt(&flags, "lowpass_hz")
             .map(|_| flag_parse(&flags, "lowpass_hz", 0))
             .transpose()?,
-    })?;
+    })
+    .await?;
     print_json(&json!({ "input_path": input_path, "output_path": output_path }))
 }
 
@@ -315,7 +316,7 @@ fn write_post_child_sidecar(
 pub(super) async fn post_normalize(input_path: &str, rest: &[String]) -> Result<()> {
     let flags = parse_flags(rest)?;
     let target_lufs = flag_parse(&flags, "target_lufs", -16.0)?;
-    let output_path = normalize_clip(input_path.to_string(), target_lufs)?;
+    let output_path = normalize_clip(input_path.to_string(), target_lufs).await?;
     write_post_child_sidecar(
         input_path,
         &output_path,
@@ -326,7 +327,7 @@ pub(super) async fn post_normalize(input_path: &str, rest: &[String]) -> Result<
 }
 
 pub(super) async fn post_resample(input_path: &str, output_path: &str) -> Result<()> {
-    resample_to_48k(input_path.to_string(), output_path.to_string())?;
+    resample_to_48k(input_path.to_string(), output_path.to_string()).await?;
     write_post_child_sidecar(
         input_path,
         output_path,

@@ -5,19 +5,21 @@ use uuid::Uuid;
 use chrono::Utc;
 use crate::app_support::{
     absolutize_voice_paths, app_projects_dir, character_dir, lift_legacy_ref_sources,
-    project_dir, read_json, relativize_voice_paths, scan_rvc_corpus_dir, write_json,
+    project_dir, read_json, relativize_voice_paths, write_json,
 };
 use crate::models::{
-    Project, Scene, Storyboard, LlmConfig, RvcConfig, SceneStatus, CURRENT_CHARACTER_SCHEMA,
+    Project, Scene, Storyboard, LlmConfig, SceneStatus, CURRENT_CHARACTER_SCHEMA,
 };
 use crate::error::{Error, Result};
 
-/// Bring a project's characters up to [`CURRENT_CHARACTER_SCHEMA`] and refresh
-/// transient stats (corpus count/duration) from on-disk truth.
+/// Bring a project's characters up to [`CURRENT_CHARACTER_SCHEMA`] and
+/// absolutize in-bundle voice paths.
 ///
 /// Idempotent. Called on every read path (`get_project`, `open_project`,
 /// `list_projects`) so the UI always sees a consistent, current shape regardless
-/// of how the project was last written.
+/// of how the project was last written. Corpus stats are scanned on demand by
+/// `get_corpus_status` / `get_rvc_model_info` rather than walking `rvc_corpus/`
+/// on every project read.
 pub(crate) fn migrate_project_in_place(project: &mut Project, projects_dir: &Path) {
     for character in project.characters.iter_mut() {
         character.voice_assignment.consolidate_legacy_rvc();
@@ -33,27 +35,6 @@ pub(crate) fn migrate_project_in_place(project: &mut Project, projects_dir: &Pat
         // Lift legacy single-ref characters into the sources-list shape so
         // the UI sees one consistent model (Pharaoh-0b3l).
         lift_legacy_ref_sources(&mut character.voice_assignment);
-
-        // Refresh transient corpus stats. If a corpus dir exists but there's no
-        // RvcConfig yet, create one with stats only — keeps the UI in sync when
-        // a corpus is populated outside the standard flow (MCP, manual copy).
-        let corpus_dir = bundle.join("rvc_corpus");
-        let (count, dur_ms) = scan_rvc_corpus_dir(&corpus_dir);
-
-        match character.voice_assignment.rvc.as_mut() {
-            Some(rvc) => {
-                rvc.corpus_count = count;
-                rvc.corpus_duration_ms = dur_ms;
-            }
-            None if count > 0 => {
-                character.voice_assignment.rvc = Some(RvcConfig {
-                    corpus_count: count,
-                    corpus_duration_ms: dur_ms,
-                    ..RvcConfig::default()
-                });
-            }
-            None => {}
-        }
 
         character.schema_version = CURRENT_CHARACTER_SCHEMA;
     }
@@ -148,26 +129,32 @@ pub fn get_project(app: AppHandle, project_id: String) -> Result<Project> {
     Ok(project)
 }
 
-#[tauri::command]
-pub fn list_projects(app: AppHandle) -> Result<Vec<Project>> {
-    let dir = app_projects_dir(&app)?;
+pub(crate) fn list_projects_in(dir: &Path) -> Result<Vec<Project>> {
     if !dir.exists() {
         return Ok(vec![]);
     }
 
     let mut projects = vec![];
-    for entry in std::fs::read_dir(&dir)? {
+    for entry in std::fs::read_dir(dir)? {
         let entry = entry?;
         let project_json = entry.path().join("project.json");
         if project_json.exists() {
             if let Ok(mut p) = read_json::<Project>(&project_json) {
-                migrate_project_in_place(&mut p, &dir);
+                migrate_project_in_place(&mut p, dir);
                 projects.push(p);
             }
         }
     }
     projects.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
     Ok(projects)
+}
+
+#[tauri::command]
+pub async fn list_projects(app: AppHandle) -> Result<Vec<Project>> {
+    let dir = app_projects_dir(&app)?;
+    tokio::task::spawn_blocking(move || list_projects_in(&dir))
+        .await
+        .map_err(|e| Error::Other(e.to_string()))?
 }
 
 #[tauri::command]

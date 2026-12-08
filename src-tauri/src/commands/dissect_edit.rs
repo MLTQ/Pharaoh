@@ -236,6 +236,7 @@ pub fn reassign_in(dir: &Path, req: &ReassignRequest) -> Result<Value> {
     let mut m: Value = read_json(&path)?;
     apply(&mut m, req)?;
     write_json(&path, &m)?;
+    crate::commands::dissect::update_import_summary(dir, &m);
     Ok(m)
 }
 
@@ -246,7 +247,9 @@ pub fn reset_in(dir: &Path) -> Result<Value> {
     }
     std::fs::copy(&original, dir.join(MANIFEST))?;
     std::fs::remove_file(&original)?;
-    read_json(&dir.join(MANIFEST))
+    let m: Value = read_json(&dir.join(MANIFEST))?;
+    crate::commands::dissect::update_import_summary(dir, &m);
+    Ok(m)
 }
 
 /// Drop a saved original: a re-run's manifest supersedes it.

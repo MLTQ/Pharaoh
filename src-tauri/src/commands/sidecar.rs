@@ -125,32 +125,48 @@ pub fn read_sidecar(audio_path: String) -> Result<Option<SidecarMeta>> {
 }
 
 #[tauri::command]
-pub fn list_generated_audio_assets(
+pub async fn list_generated_audio_assets(
     app: AppHandle,
     project_id: String,
+    scene_slug: Option<String>,
 ) -> Result<Vec<GeneratedAudioAsset>> {
-    let project_root = app_projects_dir(&app)?.join(project_id);
-    let scenes_root = project_root.join("scenes");
-    let mut assets = Vec::new();
+    let projects_dir = app_projects_dir(&app)?;
+    tokio::task::spawn_blocking(move || {
+        let project_root = projects_dir.join(project_id);
+        let scenes_root = project_root.join("scenes");
+        let mut assets = Vec::new();
 
-    if scenes_root.exists() {
-        for entry in std::fs::read_dir(&scenes_root)? {
-            let entry = entry?;
-            let scene_path = entry.path();
-            if !scene_path.is_dir() {
-                continue;
+        if let Some(slug) = scene_slug.filter(|s| !s.trim().is_empty()) {
+            if slug.contains('/')
+                || slug.contains('\\')
+                || slug == ".."
+                || slug == "."
+                || slug.contains('\0')
+            {
+                return Err(Error::Other(format!("invalid scene slug '{}'", slug)));
             }
-            let scene_slug = scene_path
-                .file_name()
-                .unwrap_or_default()
-                .to_string_lossy()
-                .to_string();
-            collect_generated_assets(&scene_path.join("assets"), &scene_slug, &mut assets)?;
+            collect_generated_assets(&scenes_root.join(&slug).join("assets"), &slug, &mut assets)?;
+        } else if scenes_root.exists() {
+            for entry in std::fs::read_dir(&scenes_root)? {
+                let entry = entry?;
+                let scene_path = entry.path();
+                if !scene_path.is_dir() {
+                    continue;
+                }
+                let scene_slug = scene_path
+                    .file_name()
+                    .unwrap_or_default()
+                    .to_string_lossy()
+                    .to_string();
+                collect_generated_assets(&scene_path.join("assets"), &scene_slug, &mut assets)?;
+            }
         }
-    }
 
-    assets.sort_by(|a, b| b.generated_at.cmp(&a.generated_at));
-    Ok(assets)
+        assets.sort_by(|a, b| b.generated_at.cmp(&a.generated_at));
+        Ok(assets)
+    })
+    .await
+    .map_err(|e| Error::Other(e.to_string()))?
 }
 
 #[tauri::command]

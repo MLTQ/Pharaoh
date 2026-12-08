@@ -67,7 +67,7 @@ pub(super) async fn compose_meta(render_path: &str) -> Result<()> {
 }
 
 pub(super) async fn audio_peaks(audio_path: &str, num_peaks: usize) -> Result<()> {
-    let peaks = get_waveform_peaks(audio_path.to_string(), num_peaks)?;
+    let peaks = get_waveform_peaks(audio_path.to_string(), num_peaks).await?;
     print_json(&json!({
         "audio_path": audio_path,
         "num_peaks": num_peaks,
@@ -84,7 +84,7 @@ pub(super) async fn audio_duration(audio_path: &str) -> Result<()> {
 }
 
 pub(super) async fn audio_zero_crossings(audio_path: &str, near_ms: u64) -> Result<()> {
-    let crossings_ms = find_zero_crossings(audio_path.to_string(), near_ms)?;
+    let crossings_ms = find_zero_crossings(audio_path.to_string(), near_ms).await?;
     print_json(&json!({
         "audio_path": audio_path,
         "near_ms": near_ms,

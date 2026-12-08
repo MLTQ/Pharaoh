@@ -194,8 +194,10 @@ pub async fn start_recording(
 
     // ── Writer thread ─────────────────────────────────────────────────────
     // Receives f32 chunks from the CPAL callback, writes them to a hound
-    // WavWriter.  The channel closes when we drop the sender in stop_recording,
-    // causing recv() to return Err and the thread to flush+finalize.
+    // WavWriter, and emits throttled (~30 Hz) `recording:peak` meter events
+    // off the real-time audio thread. The channel closes when we drop the
+    // sender in stop_recording, causing recv() to return Err and the thread
+    // to flush+finalize.
     let (sample_tx, sample_rx) = mpsc::sync_channel::<Vec<f32>>(128);
 
     let output_path_clone = output_path.clone();
@@ -222,12 +224,45 @@ pub async fn start_recording(
                         return 0u64;
                     }
                 };
-            let mut total = 0u64;
-            while let Ok(chunk) = sample_rx.recv() {
-                for s in &chunk {
-                    let _ = writer.write_sample(*s);
+            let to_db = |v: f32| {
+                if v > 0.0 {
+                    (20.0 * v.log10()).max(-96.0)
+                } else {
+                    -96.0
                 }
+            };
+            let mut total = 0u64;
+            let mut last_emit = std::time::Instant::now();
+            let mut accum_peak: f32 = 0.0;
+            let mut accum_sum_sq: f64 = 0.0;
+            let mut accum_count: usize = 0;
+
+            while let Ok(chunk) = sample_rx.recv() {
+                for &s in &chunk {
+                    let _ = writer.write_sample(s);
+                    let a = s.abs();
+                    if a > accum_peak {
+                        accum_peak = a;
+                    }
+                    accum_sum_sq += (s as f64) * (s as f64);
+                }
+                accum_count += chunk.len();
                 total += chunk.len() as u64;
+
+                if accum_count > 0 && last_emit.elapsed().as_millis() >= 33 {
+                    let rms = (accum_sum_sq / accum_count as f64).sqrt() as f32;
+                    let _ = app.emit(
+                        "recording:peak",
+                        serde_json::json!({
+                            "peak_db": to_db(accum_peak),
+                            "rms_db":  to_db(rms),
+                        }),
+                    );
+                    accum_peak = 0.0;
+                    accum_sum_sq = 0.0;
+                    accum_count = 0;
+                    last_emit = std::time::Instant::now();
+                }
             }
             let _ = writer.flush();
             let _ = writer.finalize();
@@ -236,12 +271,10 @@ pub async fn start_recording(
     };
 
     // ── CPAL stream ───────────────────────────────────────────────────────
+    // Keep the real-time audio callback free of mutex locks, JSON formatting,
+    // and Tauri IPC: only copy/downmix samples and try_send to the writer.
     let tx = sample_tx.clone();
     let target_ch = target_channels as usize;
-
-    // Throttle peak events: emit at most once every ~33 ms.
-    let last_emit = Arc::new(Mutex::new(std::time::Instant::now()));
-    let last_emit_cb = Arc::clone(&last_emit);
 
     let stream = device
         .build_input_stream(
@@ -255,41 +288,6 @@ pub async fn start_recording(
                         .flat_map(|frame| frame.iter().take(target_ch).copied())
                         .collect()
                 };
-
-                // Level meter — emit ~30 Hz.
-                let now = std::time::Instant::now();
-                let emit_now = {
-                    let mut last = last_emit_cb.lock().unwrap();
-                    if now.duration_since(*last).as_millis() >= 33 {
-                        *last = now;
-                        true
-                    } else {
-                        false
-                    }
-                };
-                if emit_now && !chunk.is_empty() {
-                    let peak = chunk
-                        .iter()
-                        .copied()
-                        .fold(0.0f32, |a, s| a.max(s.abs()));
-                    let rms = (chunk.iter().map(|s| s * s).sum::<f32>()
-                        / chunk.len() as f32)
-                        .sqrt();
-                    let to_db = |v: f32| {
-                        if v > 0.0 {
-                            (20.0 * v.log10()).max(-96.0)
-                        } else {
-                            -96.0
-                        }
-                    };
-                    let _ = app.emit(
-                        "recording:peak",
-                        serde_json::json!({
-                            "peak_db": to_db(peak),
-                            "rms_db":  to_db(rms),
-                        }),
-                    );
-                }
 
                 // Forward to writer (non-blocking; drop chunks if writer falls behind).
                 let _ = tx.try_send(chunk);

@@ -330,7 +330,8 @@ pub async fn upload_file_as(
     local_path: &str,
     filename: &str,
 ) -> Result<String> {
-    let bytes = std::fs::read(local_path)
+    let bytes = tokio::fs::read(local_path)
+        .await
         .map_err(|e| Error::Other(format!("read input file '{}': {}", local_path, e)))?;
     let resp: serde_json::Value = http
         .post(format!("{}/upload", base_url))
@@ -363,7 +364,7 @@ pub async fn download_remote_file_to(
 ) -> Result<String> {
     let path = std::path::Path::new(local_path);
     if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)?;
+        tokio::fs::create_dir_all(parent).await?;
     }
     let url = format!("{}/files/{}", server_base_url, job_id);
     let bytes = http
@@ -375,7 +376,7 @@ pub async fn download_remote_file_to(
         .bytes()
         .await
         .map_err(|e| Error::Other(format!("download read: {}", e)))?;
-    std::fs::write(local_path, &bytes)?;
+    tokio::fs::write(local_path, &bytes).await?;
     Ok(local_path.to_string())
 }
 
@@ -441,7 +442,7 @@ async fn download_remote_file(
     };
 
     if let Some(parent) = local_path.parent() {
-        std::fs::create_dir_all(parent)?;
+        tokio::fs::create_dir_all(parent).await?;
     }
 
     let url = format!("{}/files/{}", server_base_url, job_id);
@@ -455,7 +456,7 @@ async fn download_remote_file(
         .await
         .map_err(|e| Error::Other(format!("file read failed: {}", e)))?;
 
-    std::fs::write(&local_path, &bytes)?;
+    tokio::fs::write(&local_path, &bytes).await?;
     Ok(local_path.to_string_lossy().into_owned())
 }
 

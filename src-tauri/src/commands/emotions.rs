@@ -26,7 +26,7 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
@@ -329,7 +329,7 @@ pub fn clips_for(
 }
 
 #[tauri::command]
-pub fn dissect_emotion_clips(
+pub async fn dissect_emotion_clips(
     app: AppHandle,
     import_id: String,
     speaker_ids: Vec<String>,
@@ -337,7 +337,12 @@ pub fn dissect_emotion_clips(
     recipe: Option<EmotionRecipe>,
     limit: Option<usize>,
 ) -> Result<EmotionClips> {
-    clips_for(&app_projects_dir(&app)?, &import_id, &speaker_ids, &emotion, recipe, limit.unwrap_or(8))
+    let projects_dir = app_projects_dir(&app)?;
+    tokio::task::spawn_blocking(move || {
+        clips_for(&projects_dir, &import_id, &speaker_ids, &emotion, recipe, limit.unwrap_or(8))
+    })
+    .await
+    .map_err(|e| Error::Other(e.to_string()))?
 }
 
 // ── More like this ────────────────────────────────────────────────────────
@@ -387,8 +392,19 @@ fn similar(utts: &[Value], bytes: &[u8], dim: usize, speakers: &[String], start:
 /// The character's clips whose delivery is most like the clip at `start`
 /// (cosine over emotion2vec embeddings) — for moods no recipe names.
 #[tauri::command]
-pub fn dissect_similar_clips(app: AppHandle, import_id: String, speaker_ids: Vec<String>, start: f64, limit: Option<usize>) -> Result<Vec<EmotionClip>> {
-    similar_for(&app_projects_dir(&app)?, &import_id, &speaker_ids, start, limit.unwrap_or(8))
+pub async fn dissect_similar_clips(
+    app: AppHandle,
+    import_id: String,
+    speaker_ids: Vec<String>,
+    start: f64,
+    limit: Option<usize>,
+) -> Result<Vec<EmotionClip>> {
+    let projects_dir = app_projects_dir(&app)?;
+    tokio::task::spawn_blocking(move || {
+        similar_for(&projects_dir, &import_id, &speaker_ids, start, limit.unwrap_or(8))
+    })
+    .await
+    .map_err(|e| Error::Other(e.to_string()))?
 }
 
 pub fn similar_for(projects_dir: &Path, import_id: &str, speaker_ids: &[String], start: f64, limit: usize) -> Result<Vec<EmotionClip>> {
@@ -475,6 +491,13 @@ impl Default for FillOptions {
     }
 }
 
+fn bounded_workers(job_count: usize) -> usize {
+    let cpus = std::thread::available_parallelism()
+        .map(|n| n.get())
+        .unwrap_or(2);
+    cpus.clamp(1, 4).min(job_count.max(1))
+}
+
 /// Fill a character's emotional palette from its dissected performance: for
 /// each emotion (the palette's own, the baseline, and further moods with
 /// clear examples) import the strongest lines into `<bundle>/palette/`, make
@@ -509,9 +532,24 @@ pub fn fill_palette(projects_dir: &Path, c: &mut Character, bundle: &Path, opts:
         }
     }
 
-    // Lines already serving as an emotion's reference: each emotion gets its
-    // own line when there's an alternative (happy and excited shouldn't share one).
-    let mut golds: std::collections::HashSet<String> = std::collections::HashSet::new(); // import@start of lines in use
+    type CutKey = (String, i64, i64);
+    struct PlannedPick {
+        dest: PathBuf,
+        text: String,
+        line_key: String,
+        cut_key: CutKey,
+    }
+    struct PlannedEmotion {
+        emotion: String,
+        found: usize,
+        picks: Vec<PlannedPick>,
+    }
+
+    // Phase 1: rank strong clips for every emotion and collect deduplicated cuts.
+    let mut planned: Vec<PlannedEmotion> = Vec::new();
+    let mut unique_cuts: Vec<(CutKey, String, f64, f64)> = Vec::new();
+    let mut seen_cuts: std::collections::HashSet<CutKey> = std::collections::HashSet::new();
+
     for emotion in emotions {
         let existing = c.voice_assignment.emotional_palette.iter().position(|e| e.emotion == emotion);
         let is_extra = existing.is_none() && EXTRA.contains(&emotion.as_str());
@@ -536,21 +574,89 @@ pub fn fill_palette(projects_dir: &Path, c: &mut Character, bundle: &Path, opts:
             continue;
         }
         let found = strong.len();
-        let mut paths: Vec<(String, String, String)> = Vec::new(); // path, transcript, line key
+        let mut picks = Vec::new();
         for (import, clip) in strong.into_iter().take(opts.per_emotion.max(1)) {
-            let cut = clip_for(projects_dir, &import, "dialogue", clip.start, clip.end)?;
-            let dest = palette_dir.join(format!("{}_rec_{}_{}.wav", emotion, &import[..8.min(import.len())], (clip.start * 1000.0) as i64));
-            if !dest.is_file() {
-                std::fs::copy(&cut, &dest)?;
+            let start_ms = (clip.start * 1000.0) as i64;
+            let end_ms = (clip.end * 1000.0) as i64;
+            let dest = palette_dir.join(format!(
+                "{}_rec_{}_{}.wav",
+                emotion,
+                &import[..8.min(import.len())],
+                start_ms
+            ));
+            let cut_key: CutKey = (import.clone(), start_ms, end_ms);
+            if !dest.is_file() && seen_cuts.insert(cut_key.clone()) {
+                unique_cuts.push((cut_key.clone(), import.clone(), clip.start, clip.end));
             }
-            paths.push((dest.to_string_lossy().into_owned(), clip.text.clone(), format!("{}@{:.2}", import, clip.start)));
+            picks.push(PlannedPick {
+                dest,
+                text: clip.text.clone(),
+                line_key: format!("{}@{:.2}", import, clip.start),
+                cut_key,
+            });
+        }
+        planned.push(PlannedEmotion { emotion, found, picks });
+    }
+
+    // Phase 2: cut unique clips with bounded parallelism (capped at 4 workers).
+    let mut cut_paths: HashMap<CutKey, String> = HashMap::with_capacity(unique_cuts.len());
+    if !unique_cuts.is_empty() {
+        let workers = bounded_workers(unique_cuts.len());
+        let next_idx = AtomicUsize::new(0);
+        let results: Vec<Mutex<Option<Result<String>>>> = (0..unique_cuts.len())
+            .map(|_| Mutex::new(None))
+            .collect();
+        std::thread::scope(|s| {
+            for _ in 0..workers {
+                s.spawn(|| {
+                    loop {
+                        let idx = next_idx.fetch_add(1, Ordering::Relaxed);
+                        if idx >= unique_cuts.len() {
+                            break;
+                        }
+                        let (_, import, start, end) = &unique_cuts[idx];
+                        let res = clip_for(projects_dir, import, "dialogue", *start, *end);
+                        if let Ok(mut slot) = results[idx].lock() {
+                            *slot = Some(res);
+                        }
+                    }
+                });
+            }
+        });
+        for ((key, _, _, _), slot) in unique_cuts.into_iter().zip(results.into_iter()) {
+            let res = slot
+                .into_inner()
+                .map_err(|_| Error::Other("palette cut lock poisoned".into()))?
+                .ok_or_else(|| Error::Other("palette cut missing result".into()))?;
+            cut_paths.insert(key, res?);
+        }
+    }
+
+    // Phase 3: copy into bundle/palette/ and update character palette in order.
+    // Lines already serving as an emotion's reference: each emotion gets its
+    // own line when there's an alternative (happy and excited shouldn't share one).
+    let mut golds: std::collections::HashSet<String> = std::collections::HashSet::new(); // import@start of lines in use
+    for plan in planned {
+        let mut paths: Vec<(String, String, String)> = Vec::with_capacity(plan.picks.len());
+        for pick in plan.picks {
+            if !pick.dest.is_file() {
+                if let Some(cut) = cut_paths.get(&pick.cut_key) {
+                    std::fs::copy(cut, &pick.dest)?;
+                }
+            }
+            paths.push((
+                pick.dest.to_string_lossy().into_owned(),
+                pick.text,
+                pick.line_key,
+            ));
         }
 
+        let existing = c.voice_assignment.emotional_palette.iter().position(|e| e.emotion == plan.emotion);
         let idx = existing.unwrap_or_else(|| {
             c.voice_assignment.emotional_palette.push(PaletteEntry {
-                emotion: emotion.clone(),
-                label: title(&emotion),
-                direction: direction_for(&emotion).to_string(),
+                emotion: plan.emotion.clone(),
+                label: title(&plan.emotion),
+                direction: direction_for(&plan.emotion).to_string(),
                 ref_audio_path: None,
                 ref_audio_sources: vec![],
                 ref_transcript: None,
@@ -577,7 +683,7 @@ pub fn fill_palette(projects_dir: &Path, c: &mut Character, bundle: &Path, opts:
             entry.qa_status = "approved".into();
             best_text = t;
         }
-        report.filled.push(PaletteFill { emotion, added, found, gold_set, best_text });
+        report.filled.push(PaletteFill { emotion: plan.emotion, added, found: plan.found, gold_set, best_text });
     }
     report.approved = c.voice_assignment.emotional_palette.iter().filter(|e| e.qa_status == "approved" && e.ref_audio_path.is_some()).count();
     Ok(report)
@@ -619,6 +725,40 @@ pub struct CorpusFromRecording {
     pub untagged: Vec<String>,
 }
 
+/// Cut `[start, end]` directly from a dialogue stem into a 48 kHz mono s16 WAV
+/// with short fades — single ffmpeg invocation (avoids intermediate 24-bit
+/// stereo clip + second downmix pass).
+fn cut_corpus_clip(src: &Path, start: f64, end: f64, out: &Path) -> bool {
+    let dur = end - start;
+    if !(start >= 0.0 && dur > 0.0 && dur <= 900.0) {
+        return false;
+    }
+    let fade = 0.01_f64.min(dur / 4.0);
+    let filter = format!(
+        "afade=t=in:st=0:d={f:.3},afade=t=out:st={o:.3}:d={f:.3}",
+        f = fade,
+        o = (dur - fade).max(0.0),
+    );
+    Command::new("ffmpeg")
+        .args([
+            "-nostdin",
+            "-y",
+            "-loglevel",
+            "error",
+            "-ss",
+            &format!("{:.3}", start),
+            "-t",
+            &format!("{:.3}", dur),
+            "-i",
+        ])
+        .arg(src)
+        .args(["-af", &filter, "-ar", "48000", "-ac", "1", "-sample_fmt", "s16"])
+        .arg(out)
+        .status()
+        .map(|s| s.success())
+        .unwrap_or(false)
+}
+
 /// Fill a character's RVC corpus with its own clean lines from the dissected
 /// performance — the actor's real voice, which trains a far better model than
 /// synthetic takes. Lines without cross-talk, 2.5–15 s, with a recognisable
@@ -629,6 +769,7 @@ pub fn corpus_from_recording(projects_dir: &Path, c: &Character, corpus_dir: &Pa
     let mut out = CorpusFromRecording { added: 0, skipped: 0, seconds: 0.0, by_emotion: HashMap::new(), untagged: vec![] };
     // (import, clip) candidates grouped by top emotion.
     let mut groups: std::collections::BTreeMap<String, Vec<(String, EmotionClip)>> = Default::default();
+    let mut stem_paths: HashMap<String, PathBuf> = HashMap::new();
     let mut seen_import = std::collections::HashSet::new();
     for p in c.voice_provenance.iter().filter(|p| p.kind == "dissect") {
         if !seen_import.insert(p.import_id.clone()) {
@@ -638,10 +779,13 @@ pub fn corpus_from_recording(projects_dir: &Path, c: &Character, corpus_dir: &Pa
             .filter(|q| q.kind == "dissect" && q.import_id == p.import_id)
             .map(|q| q.speaker_id.clone())
             .collect();
-        let Some((_, data)) = load(projects_dir, &p.import_id)? else {
+        let Some((dir, data)) = load(projects_dir, &p.import_id)? else {
             out.untagged.push(p.source_name.clone());
             continue;
         };
+        if let Ok(stem) = stem_file(&dir, "dialogue") {
+            stem_paths.insert(p.import_id.clone(), stem);
+        }
         let utts = data["utterances"].as_array().cloned().unwrap_or_default();
         let (_, refs) = usable(&utts, &speakers);
         for i in refs {
@@ -671,6 +815,19 @@ pub fn corpus_from_recording(projects_dir: &Path, c: &Character, corpus_dir: &Pa
     }
     std::fs::create_dir_all(corpus_dir)?;
     let budget = minutes.max(1.0) * 60.0;
+
+    struct CorpusCutJob {
+        emotion: String,
+        import_id: String,
+        src: PathBuf,
+        dest: PathBuf,
+        name: String,
+        clip: EmotionClip,
+    }
+
+    let mut jobs: Vec<CorpusCutJob> = Vec::new();
+    let mut seen_dest: std::collections::HashSet<String> = std::collections::HashSet::new();
+    let mut planned_seconds = 0.0_f64;
     let mut cursors: HashMap<String, usize> = HashMap::new();
     'fill: loop {
         let mut progressed = false;
@@ -681,35 +838,24 @@ pub fn corpus_from_recording(projects_dir: &Path, c: &Character, corpus_dir: &Pa
             progressed = true;
             let name = format!("rec_{}_{}.wav", &import[..8.min(import.len())], (cl.start * 1000.0) as i64);
             let dest = corpus_dir.join(&name);
-            if dest.is_file() {
-                continue; // already in the corpus from an earlier run
+            if dest.is_file() || !seen_dest.insert(name.clone()) {
+                continue; // already in the corpus from an earlier run or already queued
             }
-            let cut = match clip_for(projects_dir, import, "dialogue", cl.start, cl.end) {
-                Ok(p) => p,
-                Err(_) => { out.skipped += 1; continue; }
-            };
-            let ok = Command::new("ffmpeg")
-                .args(["-nostdin", "-y", "-loglevel", "error", "-i"])
-                .arg(&cut)
-                .args(["-ar", "48000", "-ac", "1", "-sample_fmt", "s16"])
-                .arg(&dest)
-                .status()
-                .map(|s| s.success())
-                .unwrap_or(false);
-            if !ok {
+            let Some(src) = stem_paths.get(import) else {
                 out.skipped += 1;
                 continue;
-            }
+            };
             let secs = cl.end - cl.start;
-            let meta = serde_json::json!({
-                "duration_ms": (secs * 1000.0) as u64, "text": cl.text, "emotion": cl.top,
-                "source": "recording", "import_id": import, "start": cl.start, "end": cl.end,
+            jobs.push(CorpusCutJob {
+                emotion: emotion.clone(),
+                import_id: import.clone(),
+                src: src.clone(),
+                dest,
+                name,
+                clip: cl.clone(),
             });
-            let _ = std::fs::write(corpus_dir.join(format!("{}.meta.json", name)), serde_json::to_vec_pretty(&meta).unwrap_or_default());
-            out.added += 1;
-            out.seconds += secs;
-            *out.by_emotion.entry(emotion.clone()).or_insert(0) += 1;
-            if out.seconds >= budget {
+            planned_seconds += secs;
+            if planned_seconds >= budget {
                 break 'fill;
             }
         }
@@ -717,6 +863,54 @@ pub fn corpus_from_recording(projects_dir: &Path, c: &Character, corpus_dir: &Pa
             break;
         }
     }
+
+    if !jobs.is_empty() {
+        let workers = bounded_workers(jobs.len());
+        let next_idx = AtomicUsize::new(0);
+        let results: Vec<AtomicBool> = (0..jobs.len()).map(|_| AtomicBool::new(false)).collect();
+        std::thread::scope(|s| {
+            for _ in 0..workers {
+                s.spawn(|| {
+                    loop {
+                        let idx = next_idx.fetch_add(1, Ordering::Relaxed);
+                        if idx >= jobs.len() {
+                            break;
+                        }
+                        let job = &jobs[idx];
+                        let ok = cut_corpus_clip(&job.src, job.clip.start, job.clip.end, &job.dest);
+                        if ok {
+                            let secs = job.clip.end - job.clip.start;
+                            let meta = serde_json::json!({
+                                "duration_ms": (secs * 1000.0) as u64,
+                                "text": job.clip.text,
+                                "emotion": job.clip.top,
+                                "source": "recording",
+                                "import_id": job.import_id,
+                                "start": job.clip.start,
+                                "end": job.clip.end,
+                            });
+                            let _ = std::fs::write(
+                                corpus_dir.join(format!("{}.meta.json", job.name)),
+                                serde_json::to_vec_pretty(&meta).unwrap_or_default(),
+                            );
+                        }
+                        results[idx].store(ok, Ordering::Relaxed);
+                    }
+                });
+            }
+        });
+        for (job, ok_flag) in jobs.iter().zip(results.iter()) {
+            if ok_flag.load(Ordering::Relaxed) {
+                let secs = job.clip.end - job.clip.start;
+                out.added += 1;
+                out.seconds += secs;
+                *out.by_emotion.entry(job.emotion.clone()).or_insert(0) += 1;
+            } else {
+                out.skipped += 1;
+            }
+        }
+    }
+
     Ok(out)
 }
 

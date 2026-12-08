@@ -98,6 +98,12 @@ pub struct DissectImport {
     /// hold the UI; if that process is gone, the upload was interrupted.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub upload_pid: Option<u32>,
+    /// Cached summary stats from `manifest.json` so `list_dissect_imports`
+    /// doesn't have to read and parse multi-MB manifests on every poll.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub speaker_count: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub duration_s: Option<f64>,
 }
 
 /// How long a running import may go without reaching its server before it is
@@ -305,6 +311,27 @@ pub(crate) fn read_manifest(dir: &Path) -> Result<Option<Value>> {
     Ok(Some(read_json(&p)?))
 }
 
+fn manifest_summary_stats(manifest: &Value) -> (Option<usize>, Option<f64>) {
+    let speaker_count = manifest["speakers"].as_array().map(Vec::len);
+    let duration_s = manifest["duration_s"].as_f64();
+    (speaker_count, duration_s)
+}
+
+/// Persist cached `speaker_count` / `duration_s` on `import.json` when
+/// `manifest.json` changes (e.g. after speaker splits/merges/resets).
+pub(crate) fn update_import_summary(dir: &Path, manifest: &Value) {
+    let import_path = dir.join(IMPORT_FILE);
+    let Ok(mut import) = read_json::<DissectImport>(&import_path) else {
+        return;
+    };
+    let (sc, dur) = manifest_summary_stats(manifest);
+    if import.speaker_count != sc || import.duration_s != dur {
+        import.speaker_count = sc;
+        import.duration_s = dur;
+        let _ = write_json(&import_path, &import);
+    }
+}
+
 // ── Background result download ────────────────────────────────────────────
 
 #[derive(Debug, Clone)]
@@ -456,6 +483,8 @@ pub async fn submit(
         options,
         unreachable_since: None,
         upload_pid: None,
+        speaker_count: None,
+        duration_s: None,
     };
     if background && import.remote {
         import.upload_pid = Some(std::process::id());
@@ -653,6 +682,8 @@ pub async fn retry(
         import.error = None;
         import.unreachable_since = None;
         import.upload_pid = Some(std::process::id());
+        import.speaker_count = None;
+        import.duration_s = None;
         write_json(&path, &import)?;
         spawn_start(http.clone(), dir, import.clone());
         return Ok(import);
@@ -665,6 +696,8 @@ pub async fn retry(
     import.error = None;
     import.unreachable_since = None;
     import.upload_pid = None;
+    import.speaker_count = None;
+    import.duration_s = None;
     write_json(&path, &import)?;
     Ok(import)
 }
@@ -741,6 +774,9 @@ pub async fn poll(http: &reqwest::Client, projects_dir: &Path, import_id: &str) 
             // The server forgot the job (restart). A local run may still have
             // finished writing; otherwise the import is lost.
             if let Some(m) = read_manifest(&dir)? {
+                let (sc, dur) = manifest_summary_stats(&m);
+                import.speaker_count = sc;
+                import.duration_s = dur;
                 import.status = "complete".into();
                 write_json(&import_path, &import)?;
                 return Ok(status(&import, 1.0, None, Some(m)));
@@ -826,6 +862,9 @@ pub async fn poll(http: &reqwest::Client, projects_dir: &Path, import_id: &str) 
             }
             let manifest = read_manifest(&dir)?
                 .ok_or_else(|| Error::Other("dissect finished but manifest.json is missing".into()))?;
+            let (sc, dur) = manifest_summary_stats(&manifest);
+            import.speaker_count = sc;
+            import.duration_s = dur;
             import.status = "complete".into();
             write_json(&import_path, &import)?;
             Ok(status(&import, 1.0, message, Some(manifest)))
@@ -852,8 +891,11 @@ pub async fn poll(http: &reqwest::Client, projects_dir: &Path, import_id: &str) 
 
 /// Every import on disk, newest first.
 #[tauri::command]
-pub fn list_dissect_imports(app: AppHandle) -> Result<Vec<DissectImportSummary>> {
-    list_imports(&app_projects_dir(&app)?)
+pub async fn list_dissect_imports(app: AppHandle) -> Result<Vec<DissectImportSummary>> {
+    let projects_dir = app_projects_dir(&app)?;
+    tokio::task::spawn_blocking(move || list_imports(&projects_dir))
+        .await
+        .map_err(|e| Error::Other(e.to_string()))?
 }
 
 pub fn list_imports(projects_dir: &Path) -> Result<Vec<DissectImportSummary>> {
@@ -864,15 +906,28 @@ pub fn list_imports(projects_dir: &Path) -> Result<Vec<DissectImportSummary>> {
     };
     for entry in entries.flatten() {
         let dir = entry.path();
-        let Ok(import) = read_json::<DissectImport>(&dir.join(IMPORT_FILE)) else {
+        let import_path = dir.join(IMPORT_FILE);
+        let Ok(mut import) = read_json::<DissectImport>(&import_path) else {
             continue;
         };
-        let manifest = read_manifest(&dir).ok().flatten();
+        // Read manifest.json at most once to backfill legacy completed imports
+        // created before speaker_count / duration_s were persisted in import.json.
+        if import.status == "complete"
+            && import.speaker_count.is_none()
+            && import.duration_s.is_none()
+        {
+            if let Some(manifest) = read_manifest(&dir).ok().flatten() {
+                let (sc, dur) = manifest_summary_stats(&manifest);
+                if sc.is_some() || dur.is_some() {
+                    import.speaker_count = sc;
+                    import.duration_s = dur;
+                    let _ = write_json(&import_path, &import);
+                }
+            }
+        }
         out.push(DissectImportSummary {
-            speaker_count: manifest
-                .as_ref()
-                .and_then(|m| m["speakers"].as_array().map(Vec::len)),
-            duration_s: manifest.as_ref().and_then(|m| m["duration_s"].as_f64()),
+            speaker_count: import.speaker_count,
+            duration_s: import.duration_s,
             import_id: import.import_id,
             source_name: import.source_name,
             status: import.status,
@@ -901,9 +956,11 @@ pub fn delete_import(projects_dir: &Path, import_id: &str) -> Result<()> {
 /// Copy a speaker's chosen clips into a Library character (new or existing)
 /// as clone-reference sources. Requires the rights confirmation.
 #[tauri::command]
-pub fn dissect_assign_speaker(app: AppHandle, request: AssignSpeakerRequest) -> Result<Character> {
+pub async fn dissect_assign_speaker(app: AppHandle, request: AssignSpeakerRequest) -> Result<Character> {
     let projects_dir = app_projects_dir(&app)?;
-    assign_speaker(&projects_dir, request)
+    tokio::task::spawn_blocking(move || assign_speaker(&projects_dir, request))
+        .await
+        .map_err(|e| Error::Other(e.to_string()))?
 }
 
 pub fn assign_speaker(projects_dir: &Path, req: AssignSpeakerRequest) -> Result<Character> {
@@ -1245,6 +1302,8 @@ mod tests {
                 options: DissectOptions::default(),
                 unreachable_since: None,
                 upload_pid: None,
+                speaker_count: None,
+                duration_s: None,
             },
         )
         .unwrap();

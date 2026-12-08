@@ -1,6 +1,7 @@
 use crate::app_support::{app_projects_dir, read_script_rows, scene_dir};
 use crate::commands::audio_spatial::{
-    find_space_ir, prerender_spatialized_clip, resolve_wet_amount, row_needs_prerender,
+    prerender_spatialized_clip_async, resolve_wet_amount, row_needs_prerender, spatial_cache_key,
+    SpatialContext,
 };
 use crate::commands::sidecar::{read_sidecar, write_sidecar};
 use crate::error::{Error, Result};
@@ -121,9 +122,11 @@ pub struct ImportAudioRequest {
 
 /// Import arbitrary source audio into the project as a sidecar-indexed WAV.
 #[tauri::command]
-pub fn import_audio_asset(app: AppHandle, params: ImportAudioRequest) -> Result<String> {
+pub async fn import_audio_asset(app: AppHandle, params: ImportAudioRequest) -> Result<String> {
     let projects_dir = app_projects_dir(&app)?;
-    import_audio_asset_with_projects_dir(&projects_dir, params)
+    tokio::task::spawn_blocking(move || import_audio_asset_with_projects_dir(&projects_dir, params))
+        .await
+        .map_err(|e| Error::Other(e.to_string()))?
 }
 
 pub fn import_audio_asset_with_projects_dir(
@@ -198,7 +201,13 @@ pub fn import_audio_asset_with_projects_dir(
 
 /// Process a generated asset into a child WAV using ffmpeg, then write a child sidecar.
 #[tauri::command]
-pub fn process_clip_asset(params: ClipProcessRequest) -> Result<String> {
+pub async fn process_clip_asset(params: ClipProcessRequest) -> Result<String> {
+    tokio::task::spawn_blocking(move || process_clip_asset_sync(params))
+        .await
+        .map_err(|e| Error::Other(e.to_string()))?
+}
+
+fn process_clip_asset_sync(params: ClipProcessRequest) -> Result<String> {
     if !Path::new(&params.input_path).exists() {
         return Err(Error::Other(format!(
             "clip input not found: {}",
@@ -312,28 +321,36 @@ pub fn process_clip_asset(params: ClipProcessRequest) -> Result<String> {
 /// Normalize a single WAV file to `target_lufs` integrated loudness using ffmpeg loudnorm.
 /// Writes to `{stem}.norm.wav` next to the original and returns the new path.
 #[tauri::command]
-pub fn normalize_clip(path: String, target_lufs: f32) -> Result<String> {
-    let stem = path.trim_end_matches(".wav");
-    let output = format!("{}.norm.wav", stem);
-    run_ffmpeg(&[
-        "-y",
-        "-i",
-        &path,
-        "-af",
-        &format!("loudnorm=I={}:TP=-1.5:LRA=11", target_lufs),
-        "-ar",
-        "48000",
-        "-ac",
-        "2",
-        &output,
-    ])?;
-    Ok(output)
+pub async fn normalize_clip(path: String, target_lufs: f32) -> Result<String> {
+    tokio::task::spawn_blocking(move || {
+        let stem = path.trim_end_matches(".wav");
+        let output = format!("{}.norm.wav", stem);
+        run_ffmpeg(&[
+            "-y",
+            "-i",
+            &path,
+            "-af",
+            &format!("loudnorm=I={}:TP=-1.5:LRA=11", target_lufs),
+            "-ar",
+            "48000",
+            "-ac",
+            "2",
+            &output,
+        ])?;
+        Ok(output)
+    })
+    .await
+    .map_err(|e| Error::Other(e.to_string()))?
 }
 
 /// Resample a WAV file to 48 kHz stereo, writing to `output_path`.
 #[tauri::command]
-pub fn resample_to_48k(path: String, output_path: String) -> Result<()> {
-    run_ffmpeg(&["-y", "-i", &path, "-ar", "48000", "-ac", "2", &output_path])
+pub async fn resample_to_48k(path: String, output_path: String) -> Result<()> {
+    tokio::task::spawn_blocking(move || {
+        run_ffmpeg(&["-y", "-i", &path, "-ar", "48000", "-ac", "2", &output_path])
+    })
+    .await
+    .map_err(|e| Error::Other(e.to_string()))?
 }
 
 /// Build a scene render from script.csv using ffmpeg filter_complex.
@@ -361,15 +378,18 @@ pub async fn render_scene(
     render_scene_with_projects_dir(&projects_dir, &project_id, &scene_slug, target_lufs).await
 }
 
-/// Update a scene's `status` field inside `storyboard.json`.
-/// Best-effort — silently ignores any I/O or parse errors so a status write
-/// failure never aborts a successful render.
-fn update_storyboard_scene_status(
+/// Update one or more scenes' `status` field inside `storyboard.json` in a
+/// single read-modify-write. Best-effort — silently ignores any I/O or parse
+/// errors so a status write failure never aborts a successful render.
+fn update_storyboard_scene_statuses<S: AsRef<str>>(
     projects_dir: &Path,
     project_id: &str,
-    scene_slug: &str,
+    scene_slugs: &[S],
     new_status: &str,
 ) {
+    if scene_slugs.is_empty() {
+        return;
+    }
     let storyboard_path = crate::app_support::project_dir(projects_dir, project_id)
         .join("storyboard.json");
     let bytes = match std::fs::read(&storyboard_path) {
@@ -380,9 +400,15 @@ fn update_storyboard_scene_status(
         Ok(v) => v,
         Err(_) => return,
     };
+    let targets: std::collections::HashSet<&str> =
+        scene_slugs.iter().map(|s| s.as_ref()).collect();
     if let Some(scenes) = v.get_mut("scenes").and_then(|s| s.as_array_mut()) {
         for scene in scenes.iter_mut() {
-            if scene.get("slug").and_then(|s| s.as_str()) == Some(scene_slug) {
+            if scene
+                .get("slug")
+                .and_then(|s| s.as_str())
+                .is_some_and(|slug| targets.contains(slug))
+            {
                 if let Some(obj) = scene.as_object_mut() {
                     obj.insert("status".to_string(), serde_json::json!(new_status));
                 }
@@ -510,40 +536,106 @@ pub async fn render_scene_with_projects_dir(
     //
     // Each row that needs a prerender — HRTF placement (spatial_azimuth /
     // spatial_path) and/or a room IR (spatial_space) — gets rendered to a
-    // self-contained stereo WAV under `<scene>/.spatial/<i>.wav`. The main
-    // filter graph then reads those files as inputs instead of the
-    // originals, and skips its own `pan` filter for those rows (since the
-    // audio is already positioned in the stereo field, with room ambience
-    // baked in when a space is selected). See `audio_spatial.rs`.
+    // content-addressed stereo WAV under `<scene>/.spatial/<hash>.wav` so
+    // unchanged spatial clips are reused across renders. `.sofa` and
+    // `spaces.json` are resolved once per render, and cache misses run
+    // asynchronously with bounded concurrency (semaphore of 4). See
+    // `audio_spatial.rs`.
     let spatial_dir = scene_root.join(".spatial");
+    let any_spatial = placed.iter().any(|row| {
+        row_needs_prerender(&row.spatial_azimuth, &row.spatial_path, &row.spatial_space)
+    });
+    let spatial_ctx = if any_spatial {
+        Some(SpatialContext::load())
+    } else {
+        None
+    };
+
+    struct SpatialMiss {
+        input_path: PathBuf,
+        output_path: PathBuf,
+        spatial_azimuth: String,
+        spatial_elevation: String,
+        spatial_path: String,
+        space_ir: Option<PathBuf>,
+        wet: f32,
+    }
+
     let mut effective_files: Vec<String> = Vec::with_capacity(placed.len());
     let mut spatial_flags: Vec<bool> = Vec::with_capacity(placed.len());
-    for (i, row) in placed.iter().enumerate() {
+    let mut pending_misses: Vec<SpatialMiss> = Vec::new();
+    let mut seen_miss_keys: std::collections::HashSet<String> = std::collections::HashSet::new();
+
+    for row in placed.iter() {
         if row_needs_prerender(&row.spatial_azimuth, &row.spatial_path, &row.spatial_space) {
-            let out_path = spatial_dir.join(format!("{}.wav", i));
+            let ctx = spatial_ctx.as_ref().unwrap();
             // Resolve the room IR (if any) and the wet/dry amount. Missing IR
-            // files are tolerated: find_space_ir returns None so the prerender
-            // just does the binaural step. That way an unfinished
-            // download_spatial_assets.sh run still produces good renders for
-            // every row whose preset *did* download.
-            let (space_ir, wet) = match find_space_ir(&row.spatial_space) {
-                Some((path, default_wet)) => (Some(path), resolve_wet_amount(&row.reverb_send, default_wet)),
+            // files are tolerated: resolve_space returns None so the prerender
+            // just does the binaural step.
+            let (space_ir, wet) = match ctx.resolve_space(&row.spatial_space) {
+                Some((path, default_wet)) => (
+                    Some(path.to_path_buf()),
+                    resolve_wet_amount(&row.reverb_send, default_wet),
+                ),
                 None => (None, 0.0),
             };
-            prerender_spatialized_clip(
-                Path::new(&row.file),
-                &out_path,
+            let src_path = Path::new(&row.file);
+            let hash = spatial_cache_key(
+                src_path,
                 &row.spatial_azimuth,
                 &row.spatial_elevation,
                 &row.spatial_path,
-                space_ir.as_deref(),
+                &row.spatial_space,
                 wet,
-            )?;
+                ctx.sofa_path.as_deref(),
+            );
+            let out_path = spatial_dir.join(format!("{}.wav", hash));
+            if !out_path.is_file() && seen_miss_keys.insert(hash) {
+                pending_misses.push(SpatialMiss {
+                    input_path: src_path.to_path_buf(),
+                    output_path: out_path.clone(),
+                    spatial_azimuth: row.spatial_azimuth.clone(),
+                    spatial_elevation: row.spatial_elevation.clone(),
+                    spatial_path: row.spatial_path.clone(),
+                    space_ir,
+                    wet,
+                });
+            }
             effective_files.push(out_path.to_string_lossy().to_string());
             spatial_flags.push(true);
         } else {
             effective_files.push(row.file.clone());
             spatial_flags.push(false);
+        }
+    }
+
+    if !pending_misses.is_empty() {
+        let sofa_path = spatial_ctx.as_ref().and_then(|c| c.sofa_path.clone());
+        let sem = std::sync::Arc::new(tokio::sync::Semaphore::new(4));
+        let mut join_set: tokio::task::JoinSet<Result<()>> = tokio::task::JoinSet::new();
+        for miss in pending_misses {
+            let sem = std::sync::Arc::clone(&sem);
+            let sofa_path = sofa_path.clone();
+            join_set.spawn(async move {
+                let _permit = sem
+                    .acquire_owned()
+                    .await
+                    .map_err(|e| Error::Other(format!("spatial semaphore closed: {}", e)))?;
+                prerender_spatialized_clip_async(
+                    &miss.input_path,
+                    &miss.output_path,
+                    &miss.spatial_azimuth,
+                    &miss.spatial_elevation,
+                    &miss.spatial_path,
+                    miss.space_ir.as_deref(),
+                    miss.wet,
+                    sofa_path.as_deref(),
+                )
+                .await
+            });
+        }
+        while let Some(res) = join_set.join_next().await {
+            res.map_err(|e| Error::Other(format!("spatial prerender task failed: {}", e)))??;
         }
     }
 
@@ -785,13 +877,15 @@ pub async fn render_scene_with_projects_dir(
     // render against its own timeline (found when a Dissect rebuild rendered
     // 240 samples late and stopped summing with its source).
     let target_i = target_lufs.unwrap_or(-16.0).clamp(-30.0, -8.0);
+    // Split the final 48 kHz stereo master to measure ebur128 inline during
+    // the render pass, avoiding a redundant second full-file ffmpeg decode.
     filter_parts.push(format!(
-        "{}loudnorm=I={:.1}:TP=-1.0:LRA=11,alimiter=limit=0.891:latency=1[master]",
+        "{}loudnorm=I={:.1}:TP=-1.0:LRA=11,alimiter=limit=0.891:latency=1,aresample=48000,aformat=channel_layouts=stereo,asplit=2[out][meas];[meas]ebur128=peak=true,anullsink",
         mix_out_label, target_i
     ));
 
     cmd.args(["-filter_complex", &filter_parts.join(";")]);
-    cmd.args(["-map", "[master]", "-ar", "48000", "-ac", "2"]);
+    cmd.args(["-map", "[out]", "-ar", "48000", "-ac", "2"]);
     cmd.arg(output_path.to_string_lossy().as_ref());
 
     let result = cmd
@@ -799,8 +893,8 @@ pub async fn render_scene_with_projects_dir(
         .await
         .map_err(|e| Error::Other(format!("ffmpeg not found (install ffmpeg): {}", e)))?;
 
+    let stderr = String::from_utf8_lossy(&result.stderr);
     if !result.status.success() {
-        let stderr = String::from_utf8_lossy(&result.stderr);
         return Err(Error::Other(format!(
             "ffmpeg render failed:\n{}",
             &stderr[..stderr.len().min(2000)]
@@ -808,13 +902,26 @@ pub async fn render_scene_with_projects_dir(
     }
 
     // ── Post-render measurement ────────────────────────────────────────────
-    // Run ebur128 over the rendered file and write the measured loudness /
-    // true-peak / range to render.meta.json. Best-effort — if measurement
-    // fails we still return success since the render itself was fine.
+    // Parse the inline ebur128 Summary block from the render's stderr; only
+    // fall back to a second ffmpeg pass if stderr parsing returned None.
     let meta_path = output_path.with_file_name(
         format!("{}.meta.json", output_path.file_name().and_then(|n| n.to_str()).unwrap_or("render.wav")),
     );
-    if let Ok(meas) = measure_render_loudness(&output_path).await {
+    let parsed_meas = parse_ebur128_summary(&stderr);
+    drop(stderr);
+    let meas_opt = match parsed_meas {
+        Some(mut meas) => {
+            if let Ok(info) = crate::app_support::wav_info(&output_path.to_string_lossy()) {
+                let dur = info.frames as f32 / info.sample_rate.max(1) as f32;
+                if dur > 0.0 {
+                    meas.duration_seconds = dur;
+                }
+            }
+            Some(meas)
+        }
+        None => measure_render_loudness(&output_path).await.ok(),
+    };
+    if let Some(meas) = meas_opt {
         let meta = serde_json::json!({
             "render_path": output_path.to_string_lossy(),
             "target_lufs": target_i,
@@ -829,7 +936,7 @@ pub async fn render_scene_with_projects_dir(
     }
 
     // Mark the scene as composed in storyboard.json so the pyramid view updates.
-    update_storyboard_scene_status(projects_dir, project_id, scene_slug, "composed");
+    update_storyboard_scene_statuses(projects_dir, project_id, &[scene_slug], "composed");
 
     Ok(output_path.to_string_lossy().to_string())
 }
@@ -970,23 +1077,24 @@ pub async fn render_episode_with_projects_dir(
     };
 
     // Episode-level master chain. Same parameters as per-scene render so the
-    // overall result hits the same target with consistent ceilings.
+    // overall result hits the same target with consistent ceilings. Split the
+    // 48 kHz stereo master to measure ebur128 inline during the render pass.
     let target_i = target_lufs.unwrap_or(-16.0).clamp(-30.0, -8.0);
     filter_parts.push(format!(
-        "{}loudnorm=I={:.1}:TP=-1.0:LRA=11,alimiter=limit=0.891:latency=1[master]",
+        "{}loudnorm=I={:.1}:TP=-1.0:LRA=11,alimiter=limit=0.891:latency=1,aresample=48000,aformat=channel_layouts=stereo,asplit=2[out][meas];[meas]ebur128=peak=true,anullsink",
         concat_label, target_i
     ));
 
     cmd.args(["-filter_complex", &filter_parts.join(";")]);
-    cmd.args(["-map", "[master]", "-ar", "48000", "-ac", "2"]);
+    cmd.args(["-map", "[out]", "-ar", "48000", "-ac", "2"]);
     cmd.arg(output_path.to_string_lossy().as_ref());
 
     let result = cmd
         .output()
         .await
         .map_err(|e| Error::Other(format!("ffmpeg episode render failed: {}", e)))?;
+    let stderr = String::from_utf8_lossy(&result.stderr);
     if !result.status.success() {
-        let stderr = String::from_utf8_lossy(&result.stderr);
         return Err(Error::Other(format!(
             "ffmpeg episode render failed:\n{}",
             &stderr[..stderr.len().min(2000)]
@@ -1000,7 +1108,21 @@ pub async fn render_episode_with_projects_dir(
     )
     .unwrap_or_default();
     let meta_path = output_path.with_file_name("final.wav.meta.json");
-    if let Ok(meas) = measure_render_loudness(&output_path).await {
+    let parsed_meas = parse_ebur128_summary(&stderr);
+    drop(stderr);
+    let meas_opt = match parsed_meas {
+        Some(mut meas) => {
+            if let Ok(info) = crate::app_support::wav_info(&output_path.to_string_lossy()) {
+                let dur = info.frames as f32 / info.sample_rate.max(1) as f32;
+                if dur > 0.0 {
+                    meas.duration_seconds = dur;
+                }
+            }
+            Some(meas)
+        }
+        None => measure_render_loudness(&output_path).await.ok(),
+    };
+    if let Some(meas) = meas_opt {
         let meta = serde_json::json!({
             "render_path": output_path.to_string_lossy(),
             "target_lufs": target_i,
@@ -1017,10 +1139,9 @@ pub async fn render_episode_with_projects_dir(
         let _ = std::fs::write(&meta_path, serde_json::to_string_pretty(&meta).unwrap_or_default());
     }
 
-    // Mark every scene that was rendered as "rendered" in storyboard.json.
-    for slug in &scene_slugs {
-        update_storyboard_scene_status(projects_dir, project_id, slug, "rendered");
-    }
+    // Mark every scene that was rendered as "rendered" in storyboard.json in a
+    // single read-modify-write.
+    update_storyboard_scene_statuses(projects_dir, project_id, &scene_slugs, "rendered");
 
     Ok(output_path.to_string_lossy().to_string())
 }

@@ -1,5 +1,24 @@
 use crate::error::{Error, Result};
+use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, OnceLock};
+
+const WINDOW_PEAKS_CACHE_CAP: usize = 64;
+type WindowPeaksCacheKey = (String, u128, i64, i64, usize);
+
+fn window_peaks_cache() -> &'static Mutex<VecDeque<(WindowPeaksCacheKey, Vec<f32>)>> {
+    static CACHE: OnceLock<Mutex<VecDeque<(WindowPeaksCacheKey, Vec<f32>)>>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(VecDeque::with_capacity(WINDOW_PEAKS_CACHE_CAP)))
+}
+
+fn file_mtime_ns(path: &str) -> u128 {
+    std::fs::metadata(path)
+        .and_then(|m| m.modified())
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|d| d.as_nanos())
+        .unwrap_or(0)
+}
 
 /// Extract `num_peaks` amplitude peaks (0.0–1.0) from a WAV file.
 ///
@@ -14,32 +33,33 @@ use std::path::{Path, PathBuf};
 ///   first call (cold):  ~30–100ms per second of audio (hound stream)
 ///   later calls (warm): sub-millisecond JSON read
 #[tauri::command]
-pub fn get_waveform_peaks(path: String, num_peaks: usize) -> Result<Vec<f32>> {
+pub async fn get_waveform_peaks(path: String, num_peaks: usize) -> Result<Vec<f32>> {
     if num_peaks == 0 {
         return Ok(vec![]);
     }
-    let cache_path = peaks_cache_path(&path, num_peaks);
-    if let Some(cached) = read_cached_peaks(&cache_path, &path) {
-        return Ok(cached);
-    }
-    let peaks = compute_waveform_peaks(&path, num_peaks)?;
-    // Best-effort cache write — failures are non-fatal (e.g. read-only fs)
-    let _ = write_cached_peaks(&cache_path, &peaks);
-    Ok(peaks)
+    tokio::task::spawn_blocking(move || {
+        let cache_path = peaks_cache_path(&path, num_peaks);
+        if let Some(cached) = read_cached_peaks(&cache_path, &path) {
+            return Ok(cached);
+        }
+        let peaks = compute_waveform_peaks(&path, num_peaks)?;
+        // Best-effort cache write — failures are non-fatal (e.g. read-only fs)
+        let _ = write_cached_peaks(&cache_path, &peaks);
+        Ok(peaks)
+    })
+    .await
+    .map_err(|e| Error::Other(e.to_string()))?
 }
 
 /// Extract `num_peaks` amplitude peaks for a sub-range of a WAV file.
 ///
 /// `start_ms` / `end_ms` are clamped to [0, duration]. Useful for high-zoom
 /// waveform display where you need more detail than the full-file peaks cache
-/// provides. Results are cached to `<wav_path>.wpeaks.<s>-<e>-<n>.json`.
-///
-/// Cost profile:
-///   cold (uncached): seeks to start_sample, reads only the window — fast even
-///     for large files because hound seeks by skipping chunks, not re-reading.
-///   warm (cached): sub-millisecond JSON read, same as get_waveform_peaks.
+/// provides. Results are cached in a bounded in-memory LRU cache (64 entries)
+/// keyed by `(path, mtime_ns, start_key, end_key, num_peaks)` rather than
+/// writing transient cache files to disk.
 #[tauri::command]
-pub fn get_window_peaks(
+pub async fn get_window_peaks(
     path: String,
     start_ms: f64,
     end_ms: f64,
@@ -48,19 +68,38 @@ pub fn get_window_peaks(
     if num_peaks == 0 {
         return Ok(vec![]);
     }
-    // Round to nearest 10ms for cache key stability during smooth panning.
-    let start_key = ((start_ms / 10.0).round() as i64).max(0);
-    let end_key = ((end_ms / 10.0).round() as i64).max(0);
-    let cache_path = PathBuf::from(format!(
-        "{}.wpeaks.{}-{}-{}.json",
-        path, start_key, end_key, num_peaks
-    ));
-    if let Some(cached) = read_cached_peaks(&cache_path, &path) {
-        return Ok(cached);
-    }
-    let peaks = compute_window_peaks(&path, start_ms, end_ms, num_peaks)?;
-    let _ = write_cached_peaks(&cache_path, &peaks);
-    Ok(peaks)
+    tokio::task::spawn_blocking(move || {
+        // Round to nearest 10ms for cache key stability during smooth panning.
+        let start_key = ((start_ms / 10.0).round() as i64).max(0);
+        let end_key = ((end_ms / 10.0).round() as i64).max(0);
+        let mtime_ns = file_mtime_ns(&path);
+        let key: WindowPeaksCacheKey = (path.clone(), mtime_ns, start_key, end_key, num_peaks);
+
+        if let Ok(mut cache) = window_peaks_cache().lock() {
+            if let Some(pos) = cache.iter().position(|(k, _)| *k == key) {
+                if let Some(entry) = cache.remove(pos) {
+                    let peaks = entry.1.clone();
+                    cache.push_back(entry);
+                    return Ok(peaks);
+                }
+            }
+        }
+
+        let peaks = compute_window_peaks(&path, start_ms, end_ms, num_peaks)?;
+
+        if let Ok(mut cache) = window_peaks_cache().lock() {
+            if let Some(pos) = cache.iter().position(|(k, _)| *k == key) {
+                cache.remove(pos);
+            } else if cache.len() >= WINDOW_PEAKS_CACHE_CAP {
+                cache.pop_front();
+            }
+            cache.push_back((key, peaks.clone()));
+        }
+
+        Ok(peaks)
+    })
+    .await
+    .map_err(|e| Error::Other(e.to_string()))?
 }
 
 fn peaks_cache_path(audio_path: &str, num_peaks: usize) -> PathBuf {
@@ -121,22 +160,30 @@ fn compute_waveform_peaks(path: &str, num_peaks: usize) -> Result<Vec<f32>> {
     };
 
     let mut peaks = vec![0.0_f32; num_peaks];
+    let samples_per_peak = frames_per_peak * channels;
     match spec.sample_format {
         hound::SampleFormat::Int => {
+            let mut max_ints = vec![0_u32; num_peaks];
             for (i, sample) in reader.samples::<i32>().filter_map(|s| s.ok()).enumerate() {
-                let peak_index = (i / channels / frames_per_peak).min(num_peaks - 1);
-                peaks[peak_index] = peaks[peak_index].max((sample as f32 / max_val).abs());
+                let peak_index = (i / samples_per_peak).min(num_peaks - 1);
+                let mag = sample.unsigned_abs();
+                if mag > max_ints[peak_index] {
+                    max_ints[peak_index] = mag;
+                }
+            }
+            for (peak, max_int) in peaks.iter_mut().zip(max_ints.iter()) {
+                *peak = (*max_int as f32 / max_val).min(1.0);
             }
         }
         hound::SampleFormat::Float => {
             for (i, sample) in reader.samples::<f32>().filter_map(|s| s.ok()).enumerate() {
-                let peak_index = (i / channels / frames_per_peak).min(num_peaks - 1);
+                let peak_index = (i / samples_per_peak).min(num_peaks - 1);
                 peaks[peak_index] = peaks[peak_index].max(sample.abs());
             }
+            for peak in &mut peaks {
+                *peak = peak.min(1.0);
+            }
         }
-    }
-    for peak in &mut peaks {
-        *peak = peak.min(1.0);
     }
     Ok(peaks)
 }
@@ -211,6 +258,7 @@ fn compute_window_peaks(
     let mut peaks = vec![0.0_f32; num_peaks];
     match spec.sample_format {
         hound::SampleFormat::Int => {
+            let mut max_ints = vec![0_u32; num_peaks];
             for (i, sample) in reader
                 .samples::<i32>()
                 .filter_map(|s| s.ok())
@@ -218,8 +266,13 @@ fn compute_window_peaks(
                 .enumerate()
             {
                 let peak_index = (i / samples_per_peak).min(num_peaks - 1);
-                peaks[peak_index] =
-                    peaks[peak_index].max((sample as f32 / max_val).abs());
+                let mag = sample.unsigned_abs();
+                if mag > max_ints[peak_index] {
+                    max_ints[peak_index] = mag;
+                }
+            }
+            for (peak, max_int) in peaks.iter_mut().zip(max_ints.iter()) {
+                *peak = (*max_int as f32 / max_val).min(1.0);
             }
         }
         hound::SampleFormat::Float => {
@@ -232,10 +285,10 @@ fn compute_window_peaks(
                 let peak_index = (i / samples_per_peak).min(num_peaks - 1);
                 peaks[peak_index] = peaks[peak_index].max(sample.abs());
             }
+            for peak in &mut peaks {
+                *peak = peak.min(1.0);
+            }
         }
-    }
-    for peak in &mut peaks {
-        *peak = peak.min(1.0);
     }
     Ok(peaks)
 }
@@ -316,25 +369,25 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    #[test]
-    fn cache_roundtrip() {
+    #[tokio::test]
+    async fn cache_roundtrip() {
         let dir = std::env::temp_dir().join(format!("pharaoh_peaks_test_{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let wav = dir.join("clip.wav");
         write_test_wav(&wav, 2);
 
         // Cold call: cache should be missing, computes from WAV, writes cache
-        let p1 = get_waveform_peaks(wav.to_string_lossy().to_string(), 60).unwrap();
+        let p1 = get_waveform_peaks(wav.to_string_lossy().to_string(), 60).await.unwrap();
         let cache = peaks_cache_path(&wav.to_string_lossy(), 60);
         assert!(cache.exists(), "cache file should exist after first call");
         assert_eq!(p1.len(), 60);
 
         // Warm call: should read cache and produce identical peaks
-        let p2 = get_waveform_peaks(wav.to_string_lossy().to_string(), 60).unwrap();
+        let p2 = get_waveform_peaks(wav.to_string_lossy().to_string(), 60).await.unwrap();
         assert_eq!(p1, p2, "warm read should return identical peaks");
 
         // Different num_peaks → separate cache file
-        let _p3 = get_waveform_peaks(wav.to_string_lossy().to_string(), 120).unwrap();
+        let _p3 = get_waveform_peaks(wav.to_string_lossy().to_string(), 120).await.unwrap();
         let cache_120 = peaks_cache_path(&wav.to_string_lossy(), 120);
         assert!(cache_120.exists() && cache.exists(), "different resolutions cache separately");
 
@@ -347,7 +400,7 @@ mod tests {
         std::thread::sleep(std::time::Duration::from_millis(1100));
         // Re-write the WAV to force a newer mtime
         write_test_wav(&wav, 2);
-        let p4 = get_waveform_peaks(wav.to_string_lossy().to_string(), 60).unwrap();
+        let p4 = get_waveform_peaks(wav.to_string_lossy().to_string(), 60).await.unwrap();
         assert_eq!(p4.len(), 60, "stale cache must be rebuilt at requested resolution");
         assert_ne!(p4, vec![0.0, 0.0, 0.0], "stale cache should be ignored");
 
@@ -365,51 +418,79 @@ pub fn get_duration_ms(path: String) -> Result<u64> {
 
 /// Find the nearest zero-crossing in a WAV file, searching ±200ms around `near_ms`.
 #[tauri::command]
-pub fn find_zero_crossings(path: String, near_ms: u64) -> Result<Vec<u64>> {
-    if crate::app_support::is_flac(&path) {
-        let sr = u64::from(crate::app_support::wav_info(&path)?.sample_rate.max(1));
-        let near = near_ms * sr / 1000;
-        let window = 200 * sr / 1000;
-        let start = near.saturating_sub(window);
-        // First channel only, frames [start, near + window].
-        let mut xs: Vec<f32> = Vec::new();
-        crate::app_support::for_each_flac_sample(&path, start, |f, c, v| {
-            if c == 0 {
-                xs.push(v);
-            }
-            f < near + window - start
-        })?;
-        return Ok(xs
-            .windows(2)
-            .enumerate()
-            .filter(|(_, w)| w[0] * w[1] <= 0.0)
-            .map(|(i, _)| ((start + i as u64) * 1000) / sr)
-            .collect());
-    }
-    let mut reader = hound::WavReader::open(&path)
-        .map_err(|e| Error::Other(format!("cannot open WAV: {}", e)))?;
-    let spec = reader.spec();
-    let sr = spec.sample_rate as u64;
-    let near_sample = (near_ms * sr / 1000) as usize;
-    let window = (200 * sr / 1000) as usize; // ±200ms
-    let start = near_sample.saturating_sub(window);
-    let end = near_sample + window;
-
-    let all_samples: Vec<f32> = match spec.sample_format {
-        hound::SampleFormat::Int => reader
-            .samples::<i32>()
-            .filter_map(|s| s.ok())
-            .map(|s| s as f32)
-            .collect(),
-        hound::SampleFormat::Float => reader.samples::<f32>().filter_map(|s| s.ok()).collect(),
-    };
-
-    let mut crossings = vec![];
-    let end = end.min(all_samples.len().saturating_sub(1));
-    for i in start..end {
-        if i + 1 < all_samples.len() && all_samples[i] * all_samples[i + 1] <= 0.0 {
-            crossings.push((i as u64 * 1000) / sr);
+pub async fn find_zero_crossings(path: String, near_ms: u64) -> Result<Vec<u64>> {
+    tokio::task::spawn_blocking(move || {
+        if crate::app_support::is_flac(&path) {
+            let sr = u64::from(crate::app_support::wav_info(&path)?.sample_rate.max(1));
+            let near = near_ms * sr / 1000;
+            let window = 200 * sr / 1000;
+            let start = near.saturating_sub(window);
+            // First channel only, frames [start, near + window].
+            let mut xs: Vec<f32> = Vec::new();
+            crate::app_support::for_each_flac_sample(&path, start, |f, c, v| {
+                if c == 0 {
+                    xs.push(v);
+                }
+                f < near + window - start
+            })?;
+            return Ok(xs
+                .windows(2)
+                .enumerate()
+                .filter(|(_, w)| w[0] * w[1] <= 0.0)
+                .map(|(i, _)| ((start + i as u64) * 1000) / sr)
+                .collect());
         }
-    }
-    Ok(crossings)
+        let mut reader = hound::WavReader::open(&path)
+            .map_err(|e| Error::Other(format!("cannot open WAV: {}", e)))?;
+        let spec = reader.spec();
+        let sr = spec.sample_rate as u64;
+        let channels = spec.channels.max(1) as usize;
+        let total_frames = reader.duration() as usize;
+        if sr == 0 || total_frames == 0 {
+            return Ok(vec![]);
+        }
+
+        let near_frame = (near_ms * sr / 1000) as usize;
+        let window = (200 * sr / 1000) as usize; // ±200ms
+        let start_frame = near_frame.saturating_sub(window);
+        if start_frame >= total_frames {
+            return Ok(vec![]);
+        }
+        let end_frame = (near_frame + window).min(total_frames);
+        let window_frames = end_frame.saturating_sub(start_frame);
+        if window_frames < 2 {
+            return Ok(vec![]);
+        }
+
+        reader
+            .seek(start_frame as u32)
+            .map_err(|e| Error::Other(format!("WAV seek failed: {}", e)))?;
+
+        let total_window_samples = window_frames * channels;
+        let ch0_samples: Vec<f32> = match spec.sample_format {
+            hound::SampleFormat::Int => reader
+                .samples::<i32>()
+                .take(total_window_samples)
+                .step_by(channels)
+                .filter_map(|s| s.ok())
+                .map(|s| s as f32)
+                .collect(),
+            hound::SampleFormat::Float => reader
+                .samples::<f32>()
+                .take(total_window_samples)
+                .step_by(channels)
+                .filter_map(|s| s.ok())
+                .collect(),
+        };
+
+        let mut crossings = vec![];
+        for i in 0..ch0_samples.len().saturating_sub(1) {
+            if ch0_samples[i] * ch0_samples[i + 1] <= 0.0 {
+                crossings.push(((start_frame + i) as u64 * 1000) / sr);
+            }
+        }
+        Ok(crossings)
+    })
+    .await
+    .map_err(|e| Error::Other(e.to_string()))?
 }

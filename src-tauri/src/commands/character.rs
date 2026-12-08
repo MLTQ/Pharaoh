@@ -116,90 +116,94 @@ pub fn list_library(projects_dir: &Path) -> Result<Vec<LibraryCharacterSummary>>
 /// - Updates the project's character with the (possibly new) `library_id` and
 ///   the fresh `library_version` timestamp, then re-saves project.json.
 #[tauri::command]
-pub fn save_character_to_library(
+pub async fn save_character_to_library(
     app: AppHandle,
     project_id: String,
     character_id: String,
 ) -> Result<LibraryCharacterSummary> {
     let projects_dir = app_projects_dir(&app)?;
-    let project_path = project_dir(&projects_dir, &project_id).join("project.json");
-    let mut project: Project = read_json(&project_path)?;
+    tokio::task::spawn_blocking(move || {
+        let project_path = project_dir(&projects_dir, &project_id).join("project.json");
+        let mut project: Project = read_json(&project_path)?;
 
-    let now = Utc::now().to_rfc3339();
-    let project_bundle = character_dir(&projects_dir, &project_id, &character_id);
+        let now = Utc::now().to_rfc3339();
+        let project_bundle = character_dir(&projects_dir, &project_id, &character_id);
 
-    // Locate and clone the character so we can rewrite paths without disturbing
-    // the in-memory project version until we know the copy succeeded.
-    let original_character = project
-        .characters
-        .iter()
-        .find(|c| c.id == character_id)
-        .ok_or_else(|| {
-            Error::Other(format!(
-                "character {} not found in project {}",
-                character_id, project_id
-            ))
-        })?
-        .clone();
+        // Locate and clone the character so we can rewrite paths without disturbing
+        // the in-memory project version until we know the copy succeeded.
+        let original_character = project
+            .characters
+            .iter()
+            .find(|c| c.id == character_id)
+            .ok_or_else(|| {
+                Error::Other(format!(
+                    "character {} not found in project {}",
+                    character_id, project_id
+                ))
+            })?
+            .clone();
 
-    let library_id = original_character
-        .library_id
-        .clone()
-        .unwrap_or_else(|| Uuid::new_v4().to_string());
-    let library_bundle = library_character_dir(&projects_dir, &library_id);
+        let library_id = original_character
+            .library_id
+            .clone()
+            .unwrap_or_else(|| Uuid::new_v4().to_string());
+        let library_bundle = library_character_dir(&projects_dir, &library_id);
 
-    // Copy bundle contents (best effort if some subdirs don't exist yet).
-    std::fs::create_dir_all(&library_bundle)?;
-    if project_bundle.exists() {
-        copy_dir_recursive(&project_bundle, &library_bundle)?;
-    }
-
-    // Build the library-bound Character: same data, library_id stamped,
-    // version set to now, paths relativized against the LIBRARY bundle dir.
-    let mut library_character = original_character.clone();
-    library_character.library_id = Some(library_id.clone());
-    library_character.library_version = Some(now.clone());
-    library_character.schema_version = CURRENT_CHARACTER_SCHEMA;
-    relativize_voice_paths(&mut library_character.voice_assignment, &library_bundle);
-    // Defensive: if any path was *already* relative (pointing into the project
-    // bundle), it's now relative against the library bundle, which is correct
-    // because we copied the same file layout over.
-    write_json(&library_bundle.join(LIBRARY_BUNDLE_FILE), &library_character)?;
-
-    // Update the project's character record with the link metadata.
-    for character in project.characters.iter_mut() {
-        if character.id == character_id {
-            character.library_id = Some(library_id.clone());
-            character.library_version = Some(now.clone());
-            character.schema_version = CURRENT_CHARACTER_SCHEMA;
-            break;
+        // Copy bundle contents (best effort if some subdirs don't exist yet).
+        std::fs::create_dir_all(&library_bundle)?;
+        if project_bundle.exists() {
+            copy_dir_recursive(&project_bundle, &library_bundle)?;
         }
-    }
-    project.updated_at = Utc::now();
-    write_json(&project_path, &project)?;
 
-    let palette_count = library_character
-        .voice_assignment
-        .emotional_palette
-        .iter()
-        .filter(|e| e.qa_status == "approved" && e.ref_audio_path.is_some())
-        .count() as u32;
-    let has_rvc_model = library_character
-        .voice_assignment
-        .rvc
-        .as_ref()
-        .and_then(|r| r.model_path.as_deref())
-        .map(|p| std::path::Path::new(p).exists())
-        .unwrap_or(false);
+        // Build the library-bound Character: same data, library_id stamped,
+        // version set to now, paths relativized against the LIBRARY bundle dir.
+        let mut library_character = original_character.clone();
+        library_character.library_id = Some(library_id.clone());
+        library_character.library_version = Some(now.clone());
+        library_character.schema_version = CURRENT_CHARACTER_SCHEMA;
+        relativize_voice_paths(&mut library_character.voice_assignment, &library_bundle);
+        // Defensive: if any path was *already* relative (pointing into the project
+        // bundle), it's now relative against the library bundle, which is correct
+        // because we copied the same file layout over.
+        write_json(&library_bundle.join(LIBRARY_BUNDLE_FILE), &library_character)?;
 
-    Ok(LibraryCharacterSummary {
-        library_id,
-        name: library_character.name,
-        description: library_character.description,
-        palette_count,
-        has_rvc_model,
-        library_version: now,
+        // Update the project's character record with the link metadata.
+        for character in project.characters.iter_mut() {
+            if character.id == character_id {
+                character.library_id = Some(library_id.clone());
+                character.library_version = Some(now.clone());
+                character.schema_version = CURRENT_CHARACTER_SCHEMA;
+                break;
+            }
+        }
+        project.updated_at = Utc::now();
+        write_json(&project_path, &project)?;
+
+        let palette_count = library_character
+            .voice_assignment
+            .emotional_palette
+            .iter()
+            .filter(|e| e.qa_status == "approved" && e.ref_audio_path.is_some())
+            .count() as u32;
+        let has_rvc_model = library_character
+            .voice_assignment
+            .rvc
+            .as_ref()
+            .and_then(|r| r.model_path.as_deref())
+            .map(|p| std::path::Path::new(p).exists())
+            .unwrap_or(false);
+
+        Ok(LibraryCharacterSummary {
+            library_id,
+            name: library_character.name,
+            description: library_character.description,
+            palette_count,
+            has_rvc_model,
+            library_version: now,
+        })
     })
+    .await
+    .map_err(|e| Error::Other(e.to_string()))?
 }
 
 /// Import a library character into a project. Always a copy — the project
@@ -210,13 +214,18 @@ pub fn save_character_to_library(
 /// is set to it; otherwise the library's name is reused. Useful for "Alex
 /// (Younger)" style variants in a single project.
 #[tauri::command]
-pub fn import_character_from_library(
+pub async fn import_character_from_library(
     app: AppHandle,
     project_id: String,
     library_id: String,
     new_name: Option<String>,
 ) -> Result<Character> {
-    import_into_project(&app_projects_dir(&app)?, &project_id, &library_id, new_name)
+    let projects_dir = app_projects_dir(&app)?;
+    tokio::task::spawn_blocking(move || {
+        import_into_project(&projects_dir, &project_id, &library_id, new_name)
+    })
+    .await
+    .map_err(|e| Error::Other(e.to_string()))?
 }
 
 /// Core of [`import_character_from_library`], callable without an AppHandle
@@ -309,14 +318,18 @@ pub fn library_voices_of_import(projects_dir: &Path, import_id: &str) -> HashMap
 /// but pull/push will report the library entry as missing). Future drift UI
 /// (Pharaoh-wpk) handles surfacing that state.
 #[tauri::command]
-pub fn delete_library_character(app: AppHandle, library_id: String) -> Result<()> {
+pub async fn delete_library_character(app: AppHandle, library_id: String) -> Result<()> {
     let projects_dir = app_projects_dir(&app)?;
-    let bundle = library_character_dir(&projects_dir, &library_id);
-    if !bundle.exists() {
-        return Ok(()); // idempotent
-    }
-    std::fs::remove_dir_all(&bundle)?;
-    Ok(())
+    tokio::task::spawn_blocking(move || {
+        let bundle = library_character_dir(&projects_dir, &library_id);
+        if !bundle.exists() {
+            return Ok(()); // idempotent
+        }
+        std::fs::remove_dir_all(&bundle)?;
+        Ok(())
+    })
+    .await
+    .map_err(|e| Error::Other(e.to_string()))?
 }
 
 /// Read a full library character by id. Paths are absolutized so the result is
@@ -363,71 +376,75 @@ pub fn load_library_character(projects_dir: &Path, library_id: &str) -> Result<C
 /// - The library entry must still exist. Returns an error if the library_id
 ///   has been deleted from the library (the project character is "detached").
 #[tauri::command]
-pub fn pull_character_from_library(
+pub async fn pull_character_from_library(
     app: AppHandle,
     project_id: String,
     character_id: String,
 ) -> Result<Character> {
     let projects_dir = app_projects_dir(&app)?;
-    let project_path = project_dir(&projects_dir, &project_id).join("project.json");
-    let mut project: Project = read_json(&project_path)?;
+    tokio::task::spawn_blocking(move || {
+        let project_path = project_dir(&projects_dir, &project_id).join("project.json");
+        let mut project: Project = read_json(&project_path)?;
 
-    let original_idx = project
-        .characters
-        .iter()
-        .position(|c| c.id == character_id)
-        .ok_or_else(|| {
-            Error::Other(format!(
-                "character {} not found in project {}",
-                character_id, project_id
-            ))
-        })?;
+        let original_idx = project
+            .characters
+            .iter()
+            .position(|c| c.id == character_id)
+            .ok_or_else(|| {
+                Error::Other(format!(
+                    "character {} not found in project {}",
+                    character_id, project_id
+                ))
+            })?;
 
-    let library_id = project.characters[original_idx]
-        .library_id
-        .clone()
-        .ok_or_else(|| {
-            Error::Other(format!(
-                "character {} is not linked to a library entry — nothing to pull",
-                character_id
-            ))
-        })?;
+        let library_id = project.characters[original_idx]
+            .library_id
+            .clone()
+            .ok_or_else(|| {
+                Error::Other(format!(
+                    "character {} is not linked to a library entry — nothing to pull",
+                    character_id
+                ))
+            })?;
 
-    let library_bundle = library_character_dir(&projects_dir, &library_id);
-    let library_bundle_file = library_bundle.join(LIBRARY_BUNDLE_FILE);
-    if !library_bundle_file.exists() {
-        return Err(Error::Other(format!(
-            "library entry {} no longer exists — character is detached",
-            library_id
-        )));
-    }
+        let library_bundle = library_character_dir(&projects_dir, &library_id);
+        let library_bundle_file = library_bundle.join(LIBRARY_BUNDLE_FILE);
+        if !library_bundle_file.exists() {
+            return Err(Error::Other(format!(
+                "library entry {} no longer exists — character is detached",
+                library_id
+            )));
+        }
 
-    // Read fresh library character. Paths are relative to the library bundle.
-    let mut fresh: Character = read_json(&library_bundle_file)?;
+        // Read fresh library character. Paths are relative to the library bundle.
+        let mut fresh: Character = read_json(&library_bundle_file)?;
 
-    // Wipe and re-copy the project bundle from the library.
-    let project_bundle = character_dir(&projects_dir, &project_id, &character_id);
-    if project_bundle.exists() {
-        std::fs::remove_dir_all(&project_bundle)?;
-    }
-    std::fs::create_dir_all(&project_bundle)?;
-    copy_dir_recursive(&library_bundle, &project_bundle)?;
-    // Drop the library's character.json copy — project records live inline.
-    let _ = std::fs::remove_file(project_bundle.join(LIBRARY_BUNDLE_FILE));
+        // Wipe and re-copy the project bundle from the library.
+        let project_bundle = character_dir(&projects_dir, &project_id, &character_id);
+        if project_bundle.exists() {
+            std::fs::remove_dir_all(&project_bundle)?;
+        }
+        std::fs::create_dir_all(&project_bundle)?;
+        copy_dir_recursive(&library_bundle, &project_bundle)?;
+        // Drop the library's character.json copy — project records live inline.
+        let _ = std::fs::remove_file(project_bundle.join(LIBRARY_BUNDLE_FILE));
 
-    // Preserve the project-local id; absolutize paths against the project bundle.
-    fresh.id = character_id.clone();
-    fresh.library_id = Some(library_id);
-    // library_version remains whatever the library has — that's the version
-    // we just synchronized to, which is the whole point.
-    fresh.schema_version = CURRENT_CHARACTER_SCHEMA;
-    absolutize_voice_paths(&mut fresh.voice_assignment, &project_bundle);
+        // Preserve the project-local id; absolutize paths against the project bundle.
+        fresh.id = character_id.clone();
+        fresh.library_id = Some(library_id);
+        // library_version remains whatever the library has — that's the version
+        // we just synchronized to, which is the whole point.
+        fresh.schema_version = CURRENT_CHARACTER_SCHEMA;
+        absolutize_voice_paths(&mut fresh.voice_assignment, &project_bundle);
 
-    project.characters[original_idx] = fresh.clone();
-    project.updated_at = Utc::now();
-    write_json(&project_path, &project)?;
+        project.characters[original_idx] = fresh.clone();
+        project.updated_at = Utc::now();
+        write_json(&project_path, &project)?;
 
-    Ok(fresh)
+        Ok(fresh)
+    })
+    .await
+    .map_err(|e| Error::Other(e.to_string()))?
 }
 
 // ── Clone-from-file: import external audio into a library bundle ────────────
@@ -450,7 +467,7 @@ pub struct ImportedAudioPath {
 ///   only when the source ends in one of the known audio extensions; otherwise
 ///   `.wav` is appended.
 #[tauri::command]
-pub fn import_audio_into_library_bundle(
+pub async fn import_audio_into_library_bundle(
     app: AppHandle,
     library_id: String,
     source_path: String,
@@ -458,61 +475,65 @@ pub fn import_audio_into_library_bundle(
     dest_name: String,
 ) -> Result<ImportedAudioPath> {
     let projects_dir = app_projects_dir(&app)?;
-    let bundle_dir = library_character_dir(&projects_dir, &library_id);
-    if !bundle_dir.exists() {
-        return Err(Error::Other(format!(
-            "library character {} not found",
-            library_id
-        )));
-    }
+    tokio::task::spawn_blocking(move || {
+        let bundle_dir = library_character_dir(&projects_dir, &library_id);
+        if !bundle_dir.exists() {
+            return Err(Error::Other(format!(
+                "library character {} not found",
+                library_id
+            )));
+        }
 
-    let slot_clean = slot.trim();
-    if !matches!(slot_clean, "design" | "palette" | "imports") {
-        return Err(Error::Other(format!(
-            "unsupported slot '{}' (allowed: design, palette, imports)",
-            slot_clean
-        )));
-    }
-    let slot_dir = bundle_dir.join(slot_clean);
-    std::fs::create_dir_all(&slot_dir)?;
+        let slot_clean = slot.trim();
+        if !matches!(slot_clean, "design" | "palette" | "imports") {
+            return Err(Error::Other(format!(
+                "unsupported slot '{}' (allowed: design, palette, imports)",
+                slot_clean
+            )));
+        }
+        let slot_dir = bundle_dir.join(slot_clean);
+        std::fs::create_dir_all(&slot_dir)?;
 
-    let src = std::path::Path::new(&source_path);
-    if !src.is_file() {
-        return Err(Error::Other(format!(
-            "source file does not exist: {}",
-            source_path
-        )));
-    }
+        let src = std::path::Path::new(&source_path);
+        if !src.is_file() {
+            return Err(Error::Other(format!(
+                "source file does not exist: {}",
+                source_path
+            )));
+        }
 
-    // Resolve destination filename.
-    let src_ext = src
-        .extension()
-        .and_then(|e| e.to_str())
-        .map(|s| s.to_lowercase())
-        .filter(|s| matches!(s.as_str(), "wav" | "mp3" | "aac" | "ogg" | "flac" | "m4a"))
-        .unwrap_or_else(|| "wav".to_string());
-    let stem = dest_name.trim();
-    let filename = if stem.is_empty() {
-        format!("imported_{}.{}", Utc::now().timestamp(), src_ext)
-    } else if std::path::Path::new(stem).extension().is_some() {
-        // Caller supplied an extension already — use as-is.
-        stem.to_string()
-    } else {
-        format!("{}.{}", stem, src_ext)
-    };
-    // Guard against `..` or path separators in the supplied name.
-    if filename.contains('/') || filename.contains('\\') || filename.contains("..") {
-        return Err(Error::Other(format!(
-            "destination filename '{}' must be a single filename, not a path",
-            filename
-        )));
-    }
-    let dest = slot_dir.join(&filename);
+        // Resolve destination filename.
+        let src_ext = src
+            .extension()
+            .and_then(|e| e.to_str())
+            .map(|s| s.to_lowercase())
+            .filter(|s| matches!(s.as_str(), "wav" | "mp3" | "aac" | "ogg" | "flac" | "m4a"))
+            .unwrap_or_else(|| "wav".to_string());
+        let stem = dest_name.trim();
+        let filename = if stem.is_empty() {
+            format!("imported_{}.{}", Utc::now().timestamp(), src_ext)
+        } else if std::path::Path::new(stem).extension().is_some() {
+            // Caller supplied an extension already — use as-is.
+            stem.to_string()
+        } else {
+            format!("{}.{}", stem, src_ext)
+        };
+        // Guard against `..` or path separators in the supplied name.
+        if filename.contains('/') || filename.contains('\\') || filename.contains("..") {
+            return Err(Error::Other(format!(
+                "destination filename '{}' must be a single filename, not a path",
+                filename
+            )));
+        }
+        let dest = slot_dir.join(&filename);
 
-    std::fs::copy(src, &dest)?;
-    Ok(ImportedAudioPath {
-        absolute_path: dest.to_string_lossy().into_owned(),
+        std::fs::copy(src, &dest)?;
+        Ok(ImportedAudioPath {
+            absolute_path: dest.to_string_lossy().into_owned(),
+        })
     })
+    .await
+    .map_err(|e| Error::Other(e.to_string()))?
 }
 
 /// Concatenate multiple external audio files into a single WAV inside the
@@ -529,7 +550,7 @@ pub fn import_audio_into_library_bundle(
 /// original source filenames in order — provenance for "where did this come
 /// from?" without needing the original files on disk.
 #[tauri::command]
-pub fn concat_audio_into_library_bundle(
+pub async fn concat_audio_into_library_bundle(
     app: AppHandle,
     library_id: String,
     source_paths: Vec<String>,
@@ -540,91 +561,95 @@ pub fn concat_audio_into_library_bundle(
         return Err(Error::Other("source_paths must not be empty".into()));
     }
     let projects_dir = app_projects_dir(&app)?;
-    let bundle_dir = library_character_dir(&projects_dir, &library_id);
-    if !bundle_dir.exists() {
-        return Err(Error::Other(format!(
-            "library character {} not found",
-            library_id
-        )));
-    }
-
-    let slot_clean = slot.trim();
-    if !matches!(slot_clean, "design" | "palette" | "imports") {
-        return Err(Error::Other(format!(
-            "unsupported slot '{}' (allowed: design, palette, imports)",
-            slot_clean
-        )));
-    }
-    let slot_dir = bundle_dir.join(slot_clean);
-    std::fs::create_dir_all(&slot_dir)?;
-
-    // Validate every source up front so we don't half-process and fail late.
-    for src in &source_paths {
-        if !std::path::Path::new(src).is_file() {
-            return Err(Error::Other(format!("source file not found: {}", src)));
+    tokio::task::spawn_blocking(move || {
+        let bundle_dir = library_character_dir(&projects_dir, &library_id);
+        if !bundle_dir.exists() {
+            return Err(Error::Other(format!(
+                "library character {} not found",
+                library_id
+            )));
         }
-    }
 
-    // Resolve destination filename. Concatenated output is always .wav.
-    let stem_input = dest_name.trim();
-    let dest_filename = if stem_input.is_empty() {
-        format!("imported_{}.wav", Utc::now().timestamp())
-    } else if std::path::Path::new(stem_input)
-        .extension()
-        .and_then(|e| e.to_str())
-        == Some("wav")
-    {
-        stem_input.to_string()
-    } else {
-        // Strip any other extension and append .wav
-        let stem_only = std::path::Path::new(stem_input)
-            .file_stem()
-            .and_then(|s| s.to_str())
-            .unwrap_or(stem_input);
-        format!("{}.wav", stem_only)
-    };
-    if dest_filename.contains('/') || dest_filename.contains('\\') || dest_filename.contains("..") {
-        return Err(Error::Other(format!(
-            "destination filename '{}' must be a single filename, not a path",
-            dest_filename
-        )));
-    }
-    let dest_path = slot_dir.join(&dest_filename);
+        let slot_clean = slot.trim();
+        if !matches!(slot_clean, "design" | "palette" | "imports") {
+            return Err(Error::Other(format!(
+                "unsupported slot '{}' (allowed: design, palette, imports)",
+                slot_clean
+            )));
+        }
+        let slot_dir = bundle_dir.join(slot_clean);
+        std::fs::create_dir_all(&slot_dir)?;
 
-    if source_paths.len() == 1 {
-        // Fast path: single file, just copy (and normalize via ffmpeg so the
-        // bundle always has a consistent format).
-        let src = &source_paths[0];
-        let src_ext = std::path::Path::new(src)
+        // Validate every source up front so we don't half-process and fail late.
+        for src in &source_paths {
+            if !std::path::Path::new(src).is_file() {
+                return Err(Error::Other(format!("source file not found: {}", src)));
+            }
+        }
+
+        // Resolve destination filename. Concatenated output is always .wav.
+        let stem_input = dest_name.trim();
+        let dest_filename = if stem_input.is_empty() {
+            format!("imported_{}.wav", Utc::now().timestamp())
+        } else if std::path::Path::new(stem_input)
             .extension()
             .and_then(|e| e.to_str())
-            .map(|s| s.to_lowercase())
-            .unwrap_or_default();
-        if src_ext == "wav" {
-            std::fs::copy(src, &dest_path)?;
+            == Some("wav")
+        {
+            stem_input.to_string()
         } else {
-            run_ffmpeg_for_concat(&[src.clone()], &dest_path)?;
+            // Strip any other extension and append .wav
+            let stem_only = std::path::Path::new(stem_input)
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .unwrap_or(stem_input);
+            format!("{}.wav", stem_only)
+        };
+        if dest_filename.contains('/') || dest_filename.contains('\\') || dest_filename.contains("..") {
+            return Err(Error::Other(format!(
+                "destination filename '{}' must be a single filename, not a path",
+                dest_filename
+            )));
         }
-    } else {
-        run_ffmpeg_for_concat(&source_paths, &dest_path)?;
-    }
+        let dest_path = slot_dir.join(&dest_filename);
 
-    // Provenance sidecar — survives even if the originals are deleted.
-    let sidecar_name = format!("{}.sources.json", dest_filename);
-    let sidecar_path = slot_dir.join(&sidecar_name);
-    let provenance = serde_json::json!({
-        "concatenated_from": source_paths,
-        "concatenated_at": Utc::now().to_rfc3339(),
-        "source_count": source_paths.len(),
-    });
-    let _ = std::fs::write(
-        &sidecar_path,
-        serde_json::to_vec_pretty(&provenance).unwrap_or_default(),
-    );
+        if source_paths.len() == 1 {
+            // Fast path: single file, just copy (and normalize via ffmpeg so the
+            // bundle always has a consistent format).
+            let src = &source_paths[0];
+            let src_ext = std::path::Path::new(src)
+                .extension()
+                .and_then(|e| e.to_str())
+                .map(|s| s.to_lowercase())
+                .unwrap_or_default();
+            if src_ext == "wav" {
+                std::fs::copy(src, &dest_path)?;
+            } else {
+                run_ffmpeg_for_concat(&[src.clone()], &dest_path)?;
+            }
+        } else {
+            run_ffmpeg_for_concat(&source_paths, &dest_path)?;
+        }
 
-    Ok(ImportedAudioPath {
-        absolute_path: dest_path.to_string_lossy().into_owned(),
+        // Provenance sidecar — survives even if the originals are deleted.
+        let sidecar_name = format!("{}.sources.json", dest_filename);
+        let sidecar_path = slot_dir.join(&sidecar_name);
+        let provenance = serde_json::json!({
+            "concatenated_from": source_paths,
+            "concatenated_at": Utc::now().to_rfc3339(),
+            "source_count": source_paths.len(),
+        });
+        let _ = std::fs::write(
+            &sidecar_path,
+            serde_json::to_vec_pretty(&provenance).unwrap_or_default(),
+        );
+
+        Ok(ImportedAudioPath {
+            absolute_path: dest_path.to_string_lossy().into_owned(),
+        })
     })
+    .await
+    .map_err(|e| Error::Other(e.to_string()))?
 }
 
 /// Internal: run ffmpeg's concat audio filter and emit a normalized 48kHz mono
@@ -687,96 +712,100 @@ pub struct CorpusImportResult {
 /// the RVC trainer sees a consistent format. Files that fail to convert are
 /// skipped (counted, not fatal) so a single bad clip doesn't poison the batch.
 #[tauri::command]
-pub fn import_audio_files_into_corpus(
+pub async fn import_audio_files_into_corpus(
     app: AppHandle,
     library_id: String,
     source_paths: Vec<String>,
 ) -> Result<CorpusImportResult> {
     let projects_dir = app_projects_dir(&app)?;
-    let bundle_dir = library_character_dir(&projects_dir, &library_id);
-    if !bundle_dir.exists() {
-        return Err(Error::Other(format!(
-            "library character {} not found",
-            library_id
-        )));
-    }
-    let corpus_dir = bundle_dir.join("rvc_corpus");
-    std::fs::create_dir_all(&corpus_dir)?;
-
-    let mut copied: u64 = 0;
-    let mut skipped: u64 = 0;
-    let mut total_duration_ms: u64 = 0;
-    let base_ts = Utc::now().timestamp();
-
-    for (i, src) in source_paths.iter().enumerate() {
-        let src_path = std::path::Path::new(src);
-        if !src_path.is_file() {
-            skipped += 1;
-            continue;
+    tokio::task::spawn_blocking(move || {
+        let bundle_dir = library_character_dir(&projects_dir, &library_id);
+        if !bundle_dir.exists() {
+            return Err(Error::Other(format!(
+                "library character {} not found",
+                library_id
+            )));
         }
-        let stem = src_path
-            .file_stem()
-            .and_then(|s| s.to_str())
-            .unwrap_or("clip")
-            .chars()
-            .filter(|c| c.is_alphanumeric() || matches!(c, '_' | '-'))
-            .take(40)
-            .collect::<String>();
-        let dest_name = format!("import_{}_{:03}_{}.wav", base_ts, i, stem);
-        let dest = corpus_dir.join(&dest_name);
+        let corpus_dir = bundle_dir.join("rvc_corpus");
+        std::fs::create_dir_all(&corpus_dir)?;
 
-        // Single-input ffmpeg normalize. Cheap to retry per file because
-        // most are tiny relative to the cost of the failure path.
-        let args = vec![
-            "-y".into(),
-            "-hide_banner".into(),
-            "-loglevel".into(),
-            "error".into(),
-            "-i".into(),
-            src.clone(),
-            "-ar".into(),
-            "48000".into(),
-            "-ac".into(),
-            "1".into(),
-            "-sample_fmt".into(),
-            "s16".into(),
-            dest.to_string_lossy().into_owned(),
-        ];
-        let result = std::process::Command::new("ffmpeg")
-            .args(&args)
-            .output();
-        let ok = matches!(&result, Ok(o) if o.status.success());
-        if !ok {
-            skipped += 1;
-            continue;
-        }
-        copied += 1;
+        let mut copied: u64 = 0;
+        let mut skipped: u64 = 0;
+        let mut total_duration_ms: u64 = 0;
+        let base_ts = Utc::now().timestamp();
 
-        // Write a `.meta.json` sidecar with duration so existing
-        // scan_rvc_corpus_dir picks it up without re-decoding the WAV.
-        if let Ok(info) = crate::app_support::wav_info(&dest.to_string_lossy()) {
-            if let Some(dur_ms) = info.duration_ms() {
-                total_duration_ms = total_duration_ms.saturating_add(dur_ms);
-                let meta_path = corpus_dir.join(format!("{}.meta.json", dest_name));
-                let meta = serde_json::json!({
-                    "duration_ms": dur_ms,
-                    "source_path": src,
-                    "imported_at": Utc::now().to_rfc3339(),
-                });
-                let _ = std::fs::write(
-                    &meta_path,
-                    serde_json::to_vec_pretty(&meta).unwrap_or_default(),
-                );
+        for (i, src) in source_paths.iter().enumerate() {
+            let src_path = std::path::Path::new(src);
+            if !src_path.is_file() {
+                skipped += 1;
+                continue;
+            }
+            let stem = src_path
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .unwrap_or("clip")
+                .chars()
+                .filter(|c| c.is_alphanumeric() || matches!(c, '_' | '-'))
+                .take(40)
+                .collect::<String>();
+            let dest_name = format!("import_{}_{:03}_{}.wav", base_ts, i, stem);
+            let dest = corpus_dir.join(&dest_name);
+
+            // Single-input ffmpeg normalize. Cheap to retry per file because
+            // most are tiny relative to the cost of the failure path.
+            let args = vec![
+                "-y".into(),
+                "-hide_banner".into(),
+                "-loglevel".into(),
+                "error".into(),
+                "-i".into(),
+                src.clone(),
+                "-ar".into(),
+                "48000".into(),
+                "-ac".into(),
+                "1".into(),
+                "-sample_fmt".into(),
+                "s16".into(),
+                dest.to_string_lossy().into_owned(),
+            ];
+            let result = std::process::Command::new("ffmpeg")
+                .args(&args)
+                .output();
+            let ok = matches!(&result, Ok(o) if o.status.success());
+            if !ok {
+                skipped += 1;
+                continue;
+            }
+            copied += 1;
+
+            // Write a `.meta.json` sidecar with duration so existing
+            // scan_rvc_corpus_dir picks it up without re-decoding the WAV.
+            if let Ok(info) = crate::app_support::wav_info(&dest.to_string_lossy()) {
+                if let Some(dur_ms) = info.duration_ms() {
+                    total_duration_ms = total_duration_ms.saturating_add(dur_ms);
+                    let meta_path = corpus_dir.join(format!("{}.meta.json", dest_name));
+                    let meta = serde_json::json!({
+                        "duration_ms": dur_ms,
+                        "source_path": src,
+                        "imported_at": Utc::now().to_rfc3339(),
+                    });
+                    let _ = std::fs::write(
+                        &meta_path,
+                        serde_json::to_vec_pretty(&meta).unwrap_or_default(),
+                    );
+                }
             }
         }
-    }
 
-    Ok(CorpusImportResult {
-        copied_count: copied,
-        skipped_count: skipped,
-        total_duration_ms,
-        corpus_dir: corpus_dir.to_string_lossy().into_owned(),
+        Ok(CorpusImportResult {
+            copied_count: copied,
+            skipped_count: skipped,
+            total_duration_ms,
+            corpus_dir: corpus_dir.to_string_lossy().into_owned(),
+        })
     })
+    .await
+    .map_err(|e| Error::Other(e.to_string()))?
 }
 
 // ── Cross-machine export/import ─────────────────────────────────────────────
@@ -825,13 +854,18 @@ pub struct ExportResult {
 /// laptop for episode production. The corpus is excluded by default since
 /// it's only useful for retraining and adds hundreds of MB to file size.
 #[tauri::command]
-pub fn export_library_character(
+pub async fn export_library_character(
     app: AppHandle,
     library_id: String,
     output_path: String,
     include_corpus: bool,
 ) -> Result<ExportResult> {
-    export_library_character_to(&app_projects_dir(&app)?, library_id, output_path, include_corpus)
+    let projects_dir = app_projects_dir(&app)?;
+    tokio::task::spawn_blocking(move || {
+        export_library_character_to(&projects_dir, library_id, output_path, include_corpus)
+    })
+    .await
+    .map_err(|e| Error::Other(e.to_string()))?
 }
 
 /// Core of `export_library_character` (also `pharaoh library export`).
@@ -947,11 +981,14 @@ pub fn export_library_character_to(
 ///
 /// Returns a summary of the new library entry so the UI can scroll to it.
 #[tauri::command]
-pub fn import_library_character_from_file(
+pub async fn import_library_character_from_file(
     app: AppHandle,
     file_path: String,
 ) -> Result<LibraryCharacterSummary> {
-    import_library_file(&app_projects_dir(&app)?, file_path)
+    let projects_dir = app_projects_dir(&app)?;
+    tokio::task::spawn_blocking(move || import_library_file(&projects_dir, file_path))
+        .await
+        .map_err(|e| Error::Other(e.to_string()))?
 }
 
 /// Core of `import_library_character_from_file` (also `pharaoh library import`).

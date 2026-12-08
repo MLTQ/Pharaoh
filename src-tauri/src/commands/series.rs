@@ -8,7 +8,7 @@ use crate::app_support::{
     app_projects_dir, project_dir, read_json, series_dir, series_root_dir, write_json,
 };
 use crate::commands::character::import_into_project;
-use crate::commands::project::{create_project_at, list_projects, migrate_project_in_place};
+use crate::commands::project::{create_project_at, list_projects_in, migrate_project_in_place};
 use crate::error::{Error, Result};
 use crate::models::{CanonEntry, Project, Series};
 
@@ -245,7 +245,8 @@ pub fn list_series_sound_takes(app: AppHandle, series_id: String, cue_id: String
 #[tauri::command]
 pub fn list_series_episodes(app: AppHandle, series_id: String) -> Result<Vec<Project>> {
     check_id(&series_id)?;
-    let mut eps: Vec<Project> = list_projects(app)?
+    let dir = app_projects_dir(&app)?;
+    let mut eps: Vec<Project> = list_projects_in(&dir)?
         .into_iter()
         .filter(|p| p.series_id.as_deref() == Some(series_id.as_str()))
         .collect();

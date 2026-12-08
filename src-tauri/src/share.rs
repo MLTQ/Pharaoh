@@ -464,7 +464,7 @@ async fn dispatch(
     let out: Result<Value, String> = match cmd {
         // ── Reads ───────────────────────────────────────────────────────
         "get_projects_dir" => ok_plain(project::get_projects_dir(app)),
-        "list_projects" => ok(project::list_projects(app)),
+        "list_projects" => ok(project::list_projects(app).await),
         "list_series" => ok(series::list_series(app)),
         "get_series" => ok(series::get_series(app, s_id(a, "seriesId").map_err(bad)?)),
         "list_series_episodes" => ok(series::list_series_episodes(app, s_id(a, "seriesId").map_err(bad)?)),
@@ -509,22 +509,31 @@ async fn dispatch(
         "list_generated_audio_assets" => ok(sidecar::list_generated_audio_assets(
             app,
             s_id(a, "projectId").map_err(bad)?,
-        )),
+            a.get("sceneSlug")
+                .filter(|v| !v.is_null())
+                .map(|_| s_id(a, "sceneSlug"))
+                .transpose()
+                .map_err(bad)?,
+        )
+        .await),
         "get_waveform_peaks" => ok(audio::get_waveform_peaks(
             s_path(&app, a, "path").map_err(bad)?,
             u(a, "numPeaks").map_err(bad)? as usize,
-        )),
+        )
+        .await),
         "get_window_peaks" => ok(audio::get_window_peaks(
             s_path(&app, a, "path").map_err(bad)?,
             f(a, "startMs").map_err(bad)?,
             f(a, "endMs").map_err(bad)?,
             u(a, "numPeaks").map_err(bad)? as usize,
-        )),
+        )
+        .await),
         "get_duration_ms" => ok(audio::get_duration_ms(s_path(&app, a, "path").map_err(bad)?)),
         "find_zero_crossings" => ok(audio::find_zero_crossings(
             s_path(&app, a, "path").map_err(bad)?,
             u(a, "nearMs").map_err(bad)?,
-        )),
+        )
+        .await),
         "read_render_meta" => ok(audio_engine::read_render_meta(s_path(&app, a, "renderPath").map_err(bad)?).await),
         "list_spatial_spaces" => ok_plain(audio_spatial::list_spatial_spaces()),
         "list_library_characters" => ok(character::list_library_characters(app)),

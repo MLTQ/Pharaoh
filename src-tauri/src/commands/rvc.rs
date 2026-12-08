@@ -370,18 +370,45 @@ pub async fn submit_rvc_train(
     if corpus.is_empty() {
         return Err(Error::Other("the corpus is empty — fill it from the recording first".into()));
     }
-    // A remote server can't read this machine's files: send the corpus over.
-    // Named per character so two characters' clips never overwrite each other.
-    let mut corpus_paths = Vec::with_capacity(corpus.len());
-    for p in &corpus {
-        let local = p.to_string_lossy();
-        corpus_paths.push(if remote {
-            let name = format!("{}-corpus-{}", character_id, p.file_name().and_then(|n| n.to_str()).unwrap_or("clip.wav"));
-            commands::inference::upload_file_as(&http, &base_url, &local, &name).await?
-        } else {
-            local.into_owned()
-        });
-    }
+    // A remote server can't read this machine's files: send the corpus over
+    // with bounded concurrency (6 in-flight uploads). Named per character so
+    // two characters' clips never overwrite each other.
+    let corpus_paths: Vec<String> = if remote {
+        let sem = std::sync::Arc::new(tokio::sync::Semaphore::new(6));
+        let mut set: tokio::task::JoinSet<Result<(usize, String)>> = tokio::task::JoinSet::new();
+        for (idx, p) in corpus.iter().enumerate() {
+            let sem = std::sync::Arc::clone(&sem);
+            let http = http.clone();
+            let base_url = base_url.clone();
+            let local = p.to_string_lossy().into_owned();
+            let name = format!(
+                "{}-corpus-{}",
+                character_id,
+                p.file_name().and_then(|n| n.to_str()).unwrap_or("clip.wav")
+            );
+            set.spawn(async move {
+                let _permit = sem
+                    .acquire_owned()
+                    .await
+                    .map_err(|e| Error::Other(format!("upload semaphore closed: {}", e)))?;
+                let server_path =
+                    commands::inference::upload_file_as(&http, &base_url, &local, &name).await?;
+                Ok((idx, server_path))
+            });
+        }
+        let mut ordered: Vec<Option<String>> = vec![None; corpus.len()];
+        while let Some(res) = set.join_next().await {
+            let (idx, server_path) = res
+                .map_err(|e| Error::Other(format!("corpus upload task failed: {}", e)))??;
+            ordered[idx] = Some(server_path);
+        }
+        ordered.into_iter().flatten().collect()
+    } else {
+        corpus
+            .iter()
+            .map(|p| p.to_string_lossy().into_owned())
+            .collect()
+    };
     // Locally the model lands straight in the bundle; a remote server keeps it
     // in its own models folder and `finish_rvc_train` fetches copies.
     let (model_out, index_out) = if remote {
